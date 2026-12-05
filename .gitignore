@@ -20,9 +20,13 @@
 **/*serviceAccount*.json
 **/*service-account*.json
 **/*adminsdk*.json
+**/firebase-admin*.json
+**/*.pem
 /backend/node_modules/
 /backend/dist/
 /.firebase/
-/firestore-debug.log
+**/firestore-debug.log
 releases/*.apk
 releases/*.aab
+**/.pio/
+**/.venv/

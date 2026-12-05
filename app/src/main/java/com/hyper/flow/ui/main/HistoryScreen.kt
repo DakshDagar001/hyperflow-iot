@@ -22,6 +22,8 @@ import com.hyper.flow.ui.dashboard.HfCard
 import com.hyper.flow.ui.dashboard.staggerIn
 import com.hyper.flow.ui.dashboard.rememberAnimationsEnabled
 import com.hyper.flow.ui.theme.HfColors
+import com.hyper.flow.cloud.CloudViewModel
+import com.hyper.flow.cloud.CloudState
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -52,11 +54,20 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
 }
 
 @Composable
-fun HistoryScreen(vm: HistoryViewModel = viewModel()) {
+fun HistoryScreen(vm: HistoryViewModel = viewModel(), cloudVm: CloudViewModel = viewModel()) {
     val selection by vm.range.collectAsState(); val samples by vm.samples.collectAsState(); val events by vm.events.collectAsState()
     val loading by vm.loading.collectAsState()
     var inspect by remember { mutableStateOf<Float?>(null) }; var filter by remember { mutableStateOf("All") }
     val device by SimulatedDevice.state.collectAsState()
+    val cloudState by cloudVm.state.collectAsState()
+    val cloudDevices by cloudVm.devices.collectAsState()
+    val selectedDeviceId by cloudVm.selectedDeviceId.collectAsState()
+    val hardwareHistory by cloudVm.hardwareHistory.collectAsState()
+    val hardwareEvents by cloudVm.hardwareEvents.collectAsState()
+    if (!device.simulated) {
+        HardwareHistoryScreen(cloudState, cloudDevices, selectedDeviceId, hardwareHistory, hardwareEvents, cloudVm::selectDevice)
+        return
+    }
     val historyTimeFormat = remember(device.config.timeFormat) { SimpleDateFormat(if (device.config.timeFormat == TimeFormat.TWELVE_HOUR) "MMM d, h:mm a" else "MMM d, HH:mm", Locale.getDefault()) }
     val drawProgress = remember { Animatable(0f) }
     val animationsEnabled = rememberAnimationsEnabled()
@@ -112,6 +123,37 @@ fun HistoryScreen(vm: HistoryViewModel = viewModel()) {
             visibleEvents.forEach { e ->
                 Text("${historyTimeFormat.format(Date(e.timestamp))} · ${e.title} · ${e.code}", color = when(e.severity) { "CRITICAL" -> HfColors.Danger; "WARNING" -> HfColors.Warning; else -> HfColors.Aqua }, modifier = Modifier.padding(vertical = 4.dp))
             }
+        }
+    }
+}
+
+@Composable
+private fun HardwareHistoryScreen(
+    cloudState: CloudState,
+    devices: List<com.hyper.flow.cloud.CloudDevice>,
+    selectedId: String?,
+    readings: List<com.hyper.flow.cloud.HardwareReading>,
+    events: List<com.hyper.flow.cloud.HardwareEvent>,
+    onSelect: (String) -> Unit
+) {
+    val fmt = remember { SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Hardware history", color = HfColors.TextPrimary, style = MaterialTheme.typography.headlineMedium)
+        Text(if (cloudState == CloudState.CONNECTED) "REAL HARDWARE · live Firestore history" else "REAL HARDWARE · cloud unavailable · cached values may be stale", color = if (cloudState == CloudState.CONNECTED) HfColors.Aqua else HfColors.Warning)
+        devices.filterNot { it.revoked }.forEach { FilterChip(selectedId == it.id, { onSelect(it.id) }, label = { Text(it.name) }) }
+        HfCard(Modifier.fillMaxWidth()) {
+            Text("Measured readings", color = HfColors.TextPrimary, style = MaterialTheme.typography.titleMedium)
+            if (readings.isEmpty()) Text("No authenticated physical readings are available. No demo samples are shown here.", color = HfColors.TextMuted)
+            readings.forEach { r ->
+                Text("${fmt.format(Date(r.timestampMs))} · ${r.levelPct?.let { "%.1f%%".format(it) } ?: "level unavailable"} · ${r.distanceCm?.let { "%.1f cm".format(it) } ?: "distance unavailable"}", color = HfColors.TextPrimary, modifier = Modifier.padding(vertical = 4.dp))
+                Text("Relay ${r.relayOutputState ?: "unknown"} · motor ${r.pumpStatus ?: "unknown"} · sensor ${r.sensorStatus ?: "unknown"}${if (r.faultCodes.isEmpty()) "" else " · ${r.faultCodes.joinToString()}"}", color = HfColors.TextMuted, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        HfCard(Modifier.fillMaxWidth()) {
+            Text("Hardware events and safety alerts", color = HfColors.TextPrimary, style = MaterialTheme.typography.titleMedium)
+            val relevant = events.filter { it.isAlert }
+            if (relevant.isEmpty()) Text("No hardware safety alerts are recorded.", color = HfColors.TextMuted)
+            relevant.forEach { e -> Text("${e.timestampMs?.let { fmt.format(Date(it)) } ?: "Time unavailable"} · ${e.category} · ${e.message}", color = HfColors.Warning, modifier = Modifier.padding(vertical = 5.dp)) }
         }
     }
 }

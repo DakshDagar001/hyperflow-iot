@@ -29,6 +29,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.hyper.flow.cloud.CloudViewModel
+import com.hyper.flow.cloud.CloudState
 import com.hyper.flow.device.CommandResult
 import com.hyper.flow.device.Interlock
 import com.hyper.flow.device.InterlockStatus
@@ -43,7 +45,7 @@ import com.hyper.flow.ui.theme.HfColors
 private fun runText(sec: Int) = if (sec >= 60) "${sec / 60} min ${sec % 60} s" else "$sec s"
 
 @Composable
-fun PumpScreen(vm: PumpViewModel = viewModel()) {
+fun PumpScreen(vm: PumpViewModel = viewModel(), cloudVm: CloudViewModel = viewModel()) {
     val s by vm.device.collectAsState()
     val ui by vm.ui.collectAsState()
     val statusColor = when {
@@ -65,7 +67,7 @@ fun PumpScreen(vm: PumpViewModel = viewModel()) {
             )
         }
         if (!s.simulated) {
-            HfCard { Text("No live pump device is connected. Enable Demo Mode in Settings to inspect simulated controls and status.", color = HfColors.TextMuted) }
+            CloudPumpCard(cloudVm)
         } else {
         StatusChip("SIMULATED DATA", HfColors.Warning)
 
@@ -150,6 +152,64 @@ fun PumpScreen(vm: PumpViewModel = viewModel()) {
             }
         }
         Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun CloudPumpCard(cloudVm: CloudViewModel) {
+    val cloudState by cloudVm.state.collectAsState()
+    val devices by cloudVm.devices.collectAsState()
+    val selectedDeviceId by cloudVm.selectedDeviceId.collectAsState()
+    val status by cloudVm.selectedStatus.collectAsState()
+    val command by cloudVm.command.collectAsState()
+    val error by cloudVm.commandError.collectAsState()
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(status?.updatedAtMs) {
+        while (true) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(1000) }
+    }
+    val current = devices.firstOrNull { it.id == selectedDeviceId && !it.revoked }
+    val online = cloudState == CloudState.CONNECTED && status?.updatedAtMs?.let { now - it < 20_000 } == true
+    val controlsEnabled = online && current != null
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        HfCard(Modifier.fillMaxWidth()) {
+            Text("REAL HARDWARE · CLOUD COMMANDS", color = HfColors.Aqua, fontWeight = FontWeight.Bold)
+            if (devices.isEmpty()) Text("No paired physical device. Add one in Settings. Demo data is separate.", color = HfColors.TextMuted)
+            devices.filterNot { it.revoked }.forEach { device ->
+                FilterChip(selectedDeviceId == device.id, { cloudVm.selectDevice(device.id) }, label = { Text(device.name) })
+            }
+            Text(if (controlsEnabled) "Device online · commands enabled" else "Device/cloud unavailable or stale · remote controls disabled", color = if (controlsEnabled) HfColors.Success else HfColors.Warning)
+            Text("Confirmed relay output: ${status?.relayOutputState ?: "unknown"} · motor operation: ${status?.pumpStatus ?: "unknown"}", color = HfColors.TextPrimary)
+            Text("An accepted command is not a running motor. Without a current or flow sensor, only relay output can be confirmed.", color = HfColors.TextMuted, fontSize = 12.sp)
+        }
+        if (current != null) {
+            HfCard(Modifier.fillMaxWidth()) {
+                Text("Physical pump controls", color = HfColors.TextPrimary, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("AUTO", "MANUAL").forEach { mode ->
+                        FilterChip(selected = status?.pumpMode == mode, enabled = controlsEnabled,
+                            onClick = { cloudVm.requestMode(mode) }, label = { Text(mode) })
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(enabled = controlsEnabled && status?.safetyState == "READY", onClick = { cloudVm.requestPump(true) }, modifier = Modifier.weight(1f)) { Text("Request ON") }
+                    OutlinedButton(enabled = controlsEnabled, onClick = { cloudVm.requestPump(false) }, modifier = Modifier.weight(1f)) { Text("Request OFF") }
+                }
+                error?.let { Text(it, color = HfColors.Danger) }
+                command?.let {
+                    val terminal = it.status in setOf("COMPLETED", "REJECTED", "FAILED", "EXPIRED")
+                    Text("Command ${it.status.lowercase()} · ${it.id.take(8)}", color = if (terminal && it.status != "COMPLETED") HfColors.Warning else HfColors.TextPrimary)
+                    it.result?.let { result -> Text(result, color = HfColors.TextMuted) }
+                    if (it.status == "COMPLETED") Text("Completed by device. Verify the latest relay-output telemetry above.", color = HfColors.Success)
+                    else if (!terminal) Text("Waiting for device acknowledgement; physical output has not been confirmed.", color = HfColors.Warning)
+                }
+            }
+        }
+        status?.faultCodes?.takeIf { it.isNotEmpty() }?.let { faults ->
+            HfCard(Modifier.fillMaxWidth()) {
+                Text("Device safety state: ${status?.safetyState ?: "unknown"}", color = HfColors.Danger)
+                faults.forEach { Text(it, color = HfColors.Danger) }
+            }
         }
     }
 }

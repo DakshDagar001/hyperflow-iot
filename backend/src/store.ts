@@ -15,9 +15,41 @@ export class FirestoreStore implements Store {
   async user(uid: string) { const s = await this.db.doc(`users/${uid}`).get(); return s.exists ? s.data()! : { uid }; }
   async devices(uid: string): Promise<DeviceRecord[]> {
     const snap = await this.db.collection('devices').where('ownerUid', '==', uid).get();
-    return snap.docs.map(d => ({ id: d.id, ...d.data() } as DeviceRecord));
+    return Promise.all(snap.docs.map(async d => {
+      const credential = await d.ref.collection('private').doc('credentials').get();
+      return { id: d.id, ...d.data(), credentialHash: credential.get('credentialHash') ?? d.get('credentialHash') } as DeviceRecord;
+    }));
   }
-  async device(id: string): Promise<DeviceRecord | null> { const d = await this.db.doc(`devices/${id}`).get(); return d.exists ? ({ id: d.id, ...d.data() } as DeviceRecord) : null; }
+  async device(id: string): Promise<DeviceRecord | null> {
+    const ref = this.db.doc(`devices/${id}`); const d = await ref.get();
+    if (!d.exists) return null;
+    const credential = await ref.collection('private').doc('credentials').get();
+    return { id: d.id, ...d.data(), credentialHash: credential.get('credentialHash') ?? d.get('credentialHash') } as DeviceRecord;
+  }
+  async createDevice(device: DeviceRecord) {
+    const ref = this.db.doc(`devices/${device.id}`);
+    await this.db.runTransaction(async tx => {
+      tx.create(ref, {
+      ownerUid: device.ownerUid,
+      name: device.name,
+      registeredAt: FieldValue.serverTimestamp(),
+      lastSeenAt: null,
+      revokedAt: null,
+      status: null,
+      dataSource: 'HARDWARE',
+      protocolVersion: 1,
+      configuration: { mode: 'AUTO', pumpOnPct: 25, pumpOffPct: 90, maxRuntimeSeconds: 2700, telemetryIntervalSeconds: 5, heartbeatIntervalSeconds: 15 }
+      });
+      tx.create(ref.collection('private').doc('credentials'), { credentialHash: device.credentialHash, createdAt: FieldValue.serverTimestamp() });
+    });
+  }
+  async updateDevice(id: string, fields: Record<string, unknown>) {
+    const { credentialHash, ...publicFields } = fields;
+    const batch = this.db.batch();
+    if (Object.keys(publicFields).length) batch.set(this.db.doc(`devices/${id}`), publicFields, { merge: true });
+    if (typeof credentialHash === 'string') batch.set(this.db.doc(`devices/${id}/private/credentials`), { credentialHash, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    await batch.commit();
+  }
   async createCommand(c: CommandRecord) {
     const ref = this.db.doc(`devices/${c.deviceId}/commands/${c.id}`);
     const idem = this.db.doc(`devices/${c.deviceId}/idempotency/${hash(`${c.ownerUid}:${c.idempotencyKey}`)}`);
@@ -49,6 +81,7 @@ export class FirestoreStore implements Store {
     const ref = this.db.doc(`devices/${deviceId}/commands/${id}`);
     return this.db.runTransaction(async tx => {
       const s = await tx.get(ref); if (!s.exists) return null; const current = s.get('status') as string;
+      if (current === status) return fromCommand(s.id, s.data()!);
       const allowed: Record<string,string[]> = { ACKNOWLEDGED: ['SENT'], COMPLETED: ['ACKNOWLEDGED'], REJECTED: ['SENT','ACKNOWLEDGED'], FAILED: ['SENT','ACKNOWLEDGED'] };
       if (!(allowed[status] ?? []).includes(current)) throw Object.assign(new Error(`Invalid command transition ${current} -> ${status}`), { statusCode: 409 });
       tx.update(ref, { status, result: result ?? null, updatedAt: FieldValue.serverTimestamp() });
@@ -66,11 +99,19 @@ export class FirestoreStore implements Store {
   }
   async saveStatus(deviceId: string, data: Record<string, unknown>) {
     const ref = this.db.doc(`devices/${deviceId}/status/latest`);
+    const deviceRef = this.db.doc(`devices/${deviceId}`);
     const incomingTimestamp = typeof data.timestamp === 'number' ? data.timestamp : 0;
     await this.db.runTransaction(async tx => {
       const old = await tx.get(ref);
       if (old.exists && typeof old.get('timestamp') === 'number' && old.get('timestamp') > incomingTimestamp) return;
-      tx.set(ref, { ...data, updatedAt: FieldValue.serverTimestamp(), dataSource: 'HARDWARE' }, { merge: true });
+      const latest: Record<string, unknown> = { ...data, updatedAt: FieldValue.serverTimestamp(), dataSource: 'HARDWARE' };
+      if (data.ultrasonicStatus !== 'OK') {
+        latest.levelPct = FieldValue.delete();
+        latest.waterDistanceCm = FieldValue.delete();
+        latest.tankVolumeLitres = FieldValue.delete();
+      }
+      tx.set(ref, latest, { merge: true });
+      tx.set(deviceRef, { lastSeenAt: FieldValue.serverTimestamp(), firmwareVersion: data.firmwareVersion ?? null, status: { ...data, dataSource: 'HARDWARE' } }, { merge: true });
     });
   }
   async addDeviceEvent(deviceId: string, eventId: string, data: Record<string, unknown>) {

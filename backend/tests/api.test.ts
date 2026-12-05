@@ -10,10 +10,13 @@ class MemoryStore implements Store {
   readings = new Set<string>();
   notifications = new Set<string>();
   registeredTokens = new Map<string, string[]>();
-  async ready() { return true; }
+  readyOk = true;
+  async ready() { if (!this.readyOk) throw new Error('backend detail remains internal'); return true; }
   async user(uid: string) { return { uid }; }
   async devices(uid: string) { return [...this.devicesById.values()].filter(d => d.ownerUid === uid); }
   async device(id: string) { return this.devicesById.get(id) ?? null; }
+  async createDevice(device: DeviceRecord) { if (this.devicesById.has(device.id)) throw new Error('already exists'); this.devicesById.set(device.id, device); }
+  async updateDevice(id: string, fields: Record<string, unknown>) { const current=this.devicesById.get(id); if(current) this.devicesById.set(id,{...current,...fields}); }
   async createCommand(c: CommandRecord) {
     const k = `${c.deviceId}:${c.ownerUid}:${c.idempotencyKey}`;
     const old = this.idem.get(k);
@@ -27,6 +30,7 @@ class MemoryStore implements Store {
   }
   async ack(deviceId: string, id: string, status: 'ACKNOWLEDGED'|'COMPLETED'|'REJECTED'|'FAILED', result?: string) {
     const c = await this.command(deviceId, id); if (!c) return null;
+    if (c.status === status) return c;
     const allowed = { ACKNOWLEDGED: ['SENT'], COMPLETED: ['ACKNOWLEDGED'], REJECTED: ['SENT','ACKNOWLEDGED'], FAILED: ['SENT','ACKNOWLEDGED'] } as const;
     if (!(allowed[status] as readonly string[]).includes(c.status)) throw Object.assign(new Error('invalid transition'), { statusCode: 409 });
     c.status = status; c.result = result; return c;
@@ -51,8 +55,25 @@ describe('HyperFlow API foundation', () => {
     await app.ready();
   });
   it('serves liveness and readiness independently', async () => {
+    expect((await app.inject('/')).json()).toMatchObject({ service: 'HyperFlow Backend', status: 'online', apiVersion: 'v1', health: { live: '/health/live', ready: '/health/ready' } });
     expect((await app.inject('/health/live')).statusCode).toBe(200);
     expect((await app.inject('/health/ready')).statusCode).toBe(200);
+    store.readyOk = false;
+    const unavailable = await app.inject('/health/ready'); expect(unavailable.statusCode).toBe(503); expect(unavailable.json()).toEqual({status:'not_ready'});
+  });
+  it('registers an owner-linked device with a one-time credential and supports rotation and revocation', async () => {
+    const created = await app.inject({ method:'POST', url:'/v1/devices', headers:{authorization:'Bearer valid-user-token'}, payload:{name:'Garage tank'} });
+    expect(created.statusCode).toBe(201);
+    const { device, provisioning } = created.json();
+    expect(device.name).toBe('Garage tank'); expect(provisioning.deviceToken).toHaveLength(43);
+    expect(JSON.stringify(device)).not.toContain(provisioning.deviceToken);
+    const record = await store.device(device.id); expect(record?.ownerUid).toBe('owner-1'); expect(record?.credentialHash).toBe(hash(provisioning.deviceToken));
+    expect(JSON.stringify(await store.devices('owner-1'))).not.toContain(provisioning.deviceToken);
+    const rotated = await app.inject({method:'POST',url:`/v1/devices/${device.id}/credential/rotate`,headers:{authorization:'Bearer valid-user-token'}});
+    expect(rotated.statusCode).toBe(200); expect(rotated.json().provisioning.deviceToken).not.toBe(provisioning.deviceToken);
+    const revoked = await app.inject({method:'POST',url:`/v1/devices/${device.id}/revoke`,headers:{authorization:'Bearer valid-user-token'}});
+    expect(revoked.json().revoked).toBe(true);
+    expect((await app.inject({url:'/v1/device/commands/next',headers:{'x-device-id':device.id,'x-device-token':rotated.json().provisioning.deviceToken}})).statusCode).toBe(401);
   });
   it('rejects unauthenticated and invalid Firebase user tokens', async () => {
     expect((await app.inject('/v1/me')).statusCode).toBe(401);
@@ -85,20 +106,25 @@ describe('HyperFlow API foundation', () => {
     expect((await app.inject({ method:'POST', url:`/v1/device/commands/${first.json().command.id}/ack`, headers:{'x-device-id':'tank-1','x-device-token':'device-secret-12345678901234567890'}, payload:{status:'COMPLETED'} })).statusCode).toBe(409);
     expect((await app.inject({ url:'/v1/device/commands/next', headers:{'x-device-id':'tank-1','x-device-token':'device-secret-12345678901234567890'} })).json().command.status).toBe('SENT');
     expect((await app.inject({ method:'POST', url:`/v1/device/commands/${first.json().command.id}/ack`, headers:{'x-device-id':'tank-1','x-device-token':'device-secret-12345678901234567890'}, payload:{status:'ACKNOWLEDGED'} })).statusCode).toBe(200);
+    expect((await app.inject({ method:'POST', url:`/v1/device/commands/${first.json().command.id}/ack`, headers:{'x-device-id':'tank-1','x-device-token':'device-secret-12345678901234567890'}, payload:{status:'ACKNOWLEDGED'} })).statusCode).toBe(200);
     expect((await app.inject({ method:'POST', url:`/v1/device/commands/${first.json().command.id}/ack`, headers:{'x-device-id':'tank-1','x-device-token':'device-secret-12345678901234567890'}, payload:{status:'COMPLETED',result:'Output relay activated'} })).json().command.status).toBe('COMPLETED');
   });
   it('deduplicates hardware readings and notification event IDs', async () => {
     const headers = {'x-device-id':'tank-1','x-device-token':'device-secret-12345678901234567890'};
-    const payload = {protocolVersion:1,readingId:'reading-123456',timestamp:Date.now(),dataSource:'HARDWARE',levelPct:20,pumpStatus:'OFF',mode:'AUTO',floatSwitch:'NORMAL',ultrasonicStatus:'OK',uptimeSeconds:5,event:{id:'event-123456',category:'LOW_WATER',message:'Low water'}};
+    const payload = {protocolVersion:1,readingId:'reading-123456',timestamp:Date.now(),dataSource:'HARDWARE',levelPct:20,waterDistanceCm:32,pumpStatus:'OFF',mode:'AUTO',floatSwitch:'NORMAL',ultrasonicStatus:'OK',uptimeSeconds:5,event:{id:'event-123456',category:'LOW_WATER',message:'Low water'}};
     expect((await app.inject({method:'POST',url:'/v1/device/telemetry',headers,payload})).statusCode).toBe(202);
     expect((await app.inject({method:'POST',url:'/v1/device/telemetry',headers,payload})).json().duplicate).toBe(true);
     expect(store.readings.size).toBe(1);
+  });
+  it('accepts sensor-fault heartbeat telemetry without inventing a water level', async () => {
+    const response = await app.inject({ method:'POST', url:'/v1/device/telemetry', headers:{'x-device-id':'tank-1','x-device-token':'device-secret-12345678901234567890'}, payload:{protocolVersion:1,readingId:'reading-fault-1234',bootId:'boot-123456',sequenceNumber:3,firmwareVersion:'1.0.0',timestamp:Date.now(),dataSource:'HARDWARE',pumpStatus:'OFF',relayOutputState:'OFF',pumpRequestedState:'OFF',mode:'AUTO',floatSwitch:'NORMAL',overflowFloatState:'NORMAL',sourceLowFloatState:'NORMAL',safetyState:'BLOCKED',faultCodes:['ULTRASONIC_FAULT'],ultrasonicStatus:'FAULT',uptimeSeconds:12} });
+    expect(response.statusCode).toBe(202);
   });
   it('removes expired FCM tokens after Firebase rejects them', async () => {
     store.registeredTokens.set('owner-1', ['expired-token']);
     const fcmApp = buildApp({ store, fcmEnabled: true, verifyUser: async () => ({ uid: 'owner-1' }), sendFcm: async () => { throw Object.assign(new Error('expired'), { code: 'messaging/registration-token-not-registered' }); } });
     await fcmApp.ready();
-    const payload = {protocolVersion:1,readingId:'reading-fcm-1234',timestamp:Date.now(),dataSource:'HARDWARE',levelPct:20,pumpStatus:'OFF',mode:'AUTO',floatSwitch:'NORMAL',ultrasonicStatus:'OK',uptimeSeconds:5,event:{id:'event-fcm-1234',category:'LOW_WATER',message:'Low water'}};
+    const payload = {protocolVersion:1,readingId:'reading-fcm-1234',timestamp:Date.now(),dataSource:'HARDWARE',levelPct:20,waterDistanceCm:32,pumpStatus:'OFF',mode:'AUTO',floatSwitch:'NORMAL',ultrasonicStatus:'OK',uptimeSeconds:5,event:{id:'event-fcm-1234',category:'LOW_WATER',message:'Low water'}};
     expect((await fcmApp.inject({method:'POST',url:'/v1/device/telemetry',headers:{'x-device-id':'tank-1','x-device-token':'device-secret-12345678901234567890'},payload})).statusCode).toBe(202);
     expect(store.registeredTokens.get('owner-1')).toEqual([]);
     await fcmApp.close();

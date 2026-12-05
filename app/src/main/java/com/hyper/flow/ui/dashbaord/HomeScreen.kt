@@ -26,6 +26,10 @@ import com.hyper.flow.device.Severity
 import com.hyper.flow.ui.theme.HfColors
 import com.hyper.flow.ui.theme.ThemeMode
 import com.hyper.flow.ui.theme.ThemeViewModel
+import com.hyper.flow.cloud.CloudViewModel
+import com.hyper.flow.cloud.CloudState
+import com.hyper.flow.cloud.CloudDevice
+import com.hyper.flow.cloud.HardwareStatus
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -49,11 +53,15 @@ private fun alarmText(minutes: Float?): String {
 }
 
 @Composable
-fun HomeScreen(vm: DashboardViewModel = viewModel(), themeVm: ThemeViewModel = viewModel(), onAlerts: () -> Unit = {}) {
+fun HomeScreen(vm: DashboardViewModel = viewModel(), themeVm: ThemeViewModel = viewModel(), cloudVm: CloudViewModel = viewModel(), onAlerts: () -> Unit = {}) {
     val s by vm.device.collectAsState()
     val name by vm.userName.collectAsState()
     val unreadAlerts by vm.unreadAlerts.collectAsState()
     val themeMode by themeVm.mode.collectAsState()
+    val cloudState by cloudVm.state.collectAsState()
+    val cloudDevices by cloudVm.devices.collectAsState()
+    val selectedDeviceId by cloudVm.selectedDeviceId.collectAsState()
+    val hardwareStatus by cloudVm.selectedStatus.collectAsState()
     val timeFmt = remember(s.config.timeFormat) { SimpleDateFormat(if (s.config.timeFormat == com.hyper.flow.device.TimeFormat.TWELVE_HOUR) "h:mm:ss a" else "HH:mm:ss", Locale.getDefault()) }
     val levelColor = bandColor(s)
     val isDark = themeMode == ThemeMode.DARK
@@ -85,10 +93,7 @@ fun HomeScreen(vm: DashboardViewModel = viewModel(), themeVm: ThemeViewModel = v
         }
 
         if (!s.simulated) {
-            HfCard(Modifier.fillMaxWidth().staggerIn(0)) {
-                Text("Live device not configured", color = HfColors.TextPrimary, fontWeight = FontWeight.SemiBold)
-                Text("Enable Demo Mode in Settings to view simulated tank and pump readings. No live ESP8266 adapter is installed.", color = HfColors.TextMuted)
-            }
+            HardwareDashboardCard(cloudState, cloudDevices, selectedDeviceId, hardwareStatus, cloudVm::selectDevice)
         } else {
         // Status pills
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -298,6 +303,51 @@ fun HomeScreen(vm: DashboardViewModel = viewModel(), themeVm: ThemeViewModel = v
         }
 
         Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun HardwareDashboardCard(
+    cloudState: CloudState,
+    devices: List<CloudDevice>,
+    selectedDeviceId: String?,
+    status: HardwareStatus?,
+    onSelect: (String) -> Unit
+) {
+    val now by produceState(initialValue = System.currentTimeMillis()) {
+        while (true) { delay(1000); value = System.currentTimeMillis() }
+    }
+    val selected = devices.firstOrNull { it.id == selectedDeviceId }
+    val ageMs = status?.updatedAtMs?.let { (now - it).coerceAtLeast(0) }
+    val online = ageMs != null && ageMs < 20_000 && cloudState == CloudState.CONNECTED
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        HfCard(Modifier.fillMaxWidth()) {
+            Text("REAL HARDWARE", color = HfColors.Aqua, fontWeight = FontWeight.Bold)
+            Text(when {
+                cloudState == CloudState.OFFLINE -> "Cloud offline · showing last confirmed hardware data"
+                cloudState == CloudState.SYNC_FAILED -> "Backend/Firestore unavailable · last data may be stale"
+                selected == null -> "No paired hardware device selected"
+                online -> "${selected.name} · online · updated ${ageText(ageMs ?: 0)}"
+                else -> "${selected.name} · offline / stale · last seen ${ageMs?.let(::ageText) ?: "never"}"
+            }, color = if (online) HfColors.Success else HfColors.Warning)
+            if (devices.isEmpty()) Text("Add a device in Settings. Demo Mode values are kept local and never uploaded as hardware.", color = HfColors.TextMuted)
+            devices.filterNot { it.revoked }.forEach { device ->
+                FilterChip(selectedDeviceId == device.id, { onSelect(device.id) }, label = { Text(device.name) })
+            }
+        }
+        if (status != null) {
+            HfCard(Modifier.fillMaxWidth()) {
+                Text(status.levelPct?.let { "${"%.1f".format(it)}%" } ?: "Level unavailable", color = HfColors.TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                Text("Measured distance ${status.distanceCm?.let { "%.1f cm".format(it) } ?: "unavailable"} · volume ${status.volumeLitres?.let { "%.1f L".format(it) } ?: "not configured"}", color = HfColors.TextMuted)
+                Text("Sensor ${status.ultrasonicStatus ?: "unknown"} · overflow ${status.overflowFloatState ?: "unknown"} · source ${status.sourceLowFloatState ?: "unknown"}", color = HfColors.TextMuted)
+                Text("Mode ${status.pumpMode ?: "unknown"} · relay output ${status.relayOutputState ?: "unknown"}", color = HfColors.TextPrimary)
+                Text(if (status.pumpStatus == "UNKNOWN") "Motor operation unverified (no current/flow sensor)" else "Pump status ${status.pumpStatus ?: "unknown"}", color = HfColors.Warning)
+                if (status.faultCodes.isNotEmpty()) Text("Safety shutdown/fault: ${status.faultCodes.joinToString()}", color = HfColors.Danger)
+                Text("Firmware ${status.firmwareVersion ?: "unknown"} · Wi-Fi ${status.wifiRssi?.let { "$it dBm" } ?: "unknown"}", color = HfColors.TextMuted, fontSize = 12.sp)
+            }
+        } else if (selected != null) {
+            HfCard(Modifier.fillMaxWidth()) { Text("Waiting for an authenticated hardware status document. No simulated reading is shown.", color = HfColors.TextMuted) }
         }
     }
 }

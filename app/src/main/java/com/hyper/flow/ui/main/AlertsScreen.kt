@@ -14,6 +14,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hyper.flow.device.Severity
 import com.hyper.flow.device.SimulatedDevice
+import com.hyper.flow.cloud.CloudViewModel
+import com.hyper.flow.cloud.CloudState
 import com.hyper.flow.ui.dashboard.HfCard
 import com.hyper.flow.ui.dashboard.staggerIn
 import com.hyper.flow.ui.theme.HfColors
@@ -22,8 +24,17 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun AlertsScreen(onBack: () -> Unit, vm: AlertsViewModel = viewModel()) {
+fun AlertsScreen(onBack: () -> Unit, vm: AlertsViewModel = viewModel(), cloudVm: CloudViewModel = viewModel()) {
     val s by SimulatedDevice.state.collectAsState()
+    val cloudState by cloudVm.state.collectAsState()
+    val devices by cloudVm.devices.collectAsState()
+    val selectedDeviceId by cloudVm.selectedDeviceId.collectAsState()
+    val hardwareEvents by cloudVm.hardwareEvents.collectAsState()
+    val hardwareStatus by cloudVm.selectedStatus.collectAsState()
+    if (!s.simulated) {
+        HardwareAlertsScreen(onBack, cloudState, devices, selectedDeviceId, hardwareEvents, hardwareStatus?.faultCodes.orEmpty(), cloudVm::selectDevice)
+        return
+    }
     val events by vm.filtered.collectAsState(); val filter by vm.severity.collectAsState(); val unread by vm.unreadCount.collectAsState()
     val fmt = remember(s.config.timeFormat) { SimpleDateFormat(if (s.config.timeFormat == com.hyper.flow.device.TimeFormat.TWELVE_HOUR) "MMM d, h:mm:ss a" else "MMM d, HH:mm:ss", Locale.getDefault()) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -56,6 +67,38 @@ fun AlertsScreen(onBack: () -> Unit, vm: AlertsViewModel = viewModel()) {
                     Text("${fmt.format(Date(event.timestamp))} · ${event.severity.lowercase()}${if (event.resolved) " · resolved" else ""}", color = HfColors.TextMuted, style = MaterialTheme.typography.labelSmall)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HardwareAlertsScreen(
+    onBack: () -> Unit,
+    cloudState: CloudState,
+    devices: List<com.hyper.flow.cloud.CloudDevice>,
+    selectedId: String?,
+    events: List<com.hyper.flow.cloud.HardwareEvent>,
+    faults: List<String>,
+    onSelect: (String) -> Unit
+) {
+    val fmt = remember { SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = HfColors.Aqua) }
+            Text("Hardware alerts", color = HfColors.TextPrimary, style = MaterialTheme.typography.headlineMedium)
+        }
+        Text(if (cloudState == CloudState.CONNECTED) "REAL HARDWARE · Firestore" else "Cloud unavailable · showing last known hardware safety data", color = if (cloudState == CloudState.CONNECTED) HfColors.Aqua else HfColors.Warning)
+        devices.filterNot { it.revoked }.forEach { FilterChip(selectedId == it.id, { onSelect(it.id) }, label = { Text(it.name) }) }
+        HfCard(Modifier.fillMaxWidth()) {
+            Text("Current device faults", color = HfColors.TextPrimary, style = MaterialTheme.typography.titleMedium)
+            if (faults.isEmpty()) Text("No active fault codes reported by the physical device.", color = HfColors.Success)
+            faults.forEach { Text(it, color = HfColors.Danger) }
+        }
+        HfCard(Modifier.fillMaxWidth()) {
+            Text("Hardware alert history", color = HfColors.TextPrimary, style = MaterialTheme.typography.titleMedium)
+            val alerts = events.filter { it.isAlert }
+            if (alerts.isEmpty()) Text("No hardware safety events are recorded.", color = HfColors.TextMuted)
+            alerts.forEach { e -> Text("${e.timestampMs?.let { fmt.format(Date(it)) } ?: "Time unavailable"} · ${e.category}\n${e.message}", color = HfColors.Warning, modifier = Modifier.padding(vertical = 5.dp)) }
         }
     }
 }

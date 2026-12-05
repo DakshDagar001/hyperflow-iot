@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 
 let env: RulesTestEnvironment;
 beforeAll(async () => {
@@ -18,6 +18,7 @@ beforeEach(async () => {
     await setDoc(doc(db, 'devices/tank-a'), { ownerUid: 'alice', name: 'Tank A' });
     await setDoc(doc(db, 'devices/tank-a/readings/r1'), { dataSource: 'HARDWARE', levelPct: 42 });
     await setDoc(doc(db, 'devices/tank-a/commands/c1'), { status: 'QUEUED' });
+    await setDoc(doc(db, 'devices/tank-a/private/credentials'), { credentialHash: 'test-only-hash' });
     await setDoc(doc(db, 'users/alice'), { displayName: 'Alice', schemaVersion: 1 });
   });
 });
@@ -32,6 +33,7 @@ describe('Firestore ownership and trusted writes', () => {
   it('denies cross-owner reads and denies unauthenticated reads', async () => {
     await expect(getDoc(doc(env.authenticatedContext('mallory').firestore(), 'devices/tank-a'))).rejects.toThrow();
     await expect(getDoc(doc(env.unauthenticatedContext().firestore(), 'devices/tank-a'))).rejects.toThrow();
+    await expect(getDoc(doc(env.authenticatedContext('alice').firestore(), 'devices/tank-a/private/credentials'))).rejects.toThrow();
   });
   it('denies clients creating or changing trusted telemetry, status and commands', async () => {
     const db = env.authenticatedContext('alice').firestore();
@@ -45,5 +47,18 @@ describe('Firestore ownership and trusted writes', () => {
     expect((await getDoc(doc(db, 'users/alice'))).exists()).toBe(true);
     await expect(getDoc(doc(db, 'users/bob'))).rejects.toThrow();
     await expect(setDoc(doc(db, 'users/alice/tokens/private'), { token: 'secret' })).rejects.toThrow();
+  });
+  it('validates profile writes and prevents changing immutable profile fields', async () => {
+    const db = env.authenticatedContext('alice').firestore();
+    await expect(setDoc(doc(db, 'users/alice'), {
+      displayName: 'Alice', email: null, schemaVersion: 1, updatedAt: serverTimestamp()
+    })).resolves.toBeUndefined();
+    await expect(setDoc(doc(db, 'users/alice'), {
+      displayName: 'x'.repeat(121), email: null, schemaVersion: 1, updatedAt: serverTimestamp()
+    })).rejects.toThrow();
+    await expect(setDoc(doc(db, 'users/alice'), {
+      displayName: 'Alice', email: null, schemaVersion: 2, updatedAt: serverTimestamp()
+    })).rejects.toThrow();
+    await expect(setDoc(doc(db, 'users/alice/preferences/demo'), { demoMode: true })).rejects.toThrow();
   });
 });

@@ -6,6 +6,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -23,6 +25,7 @@ import com.hyper.flow.ui.theme.ThemeMode
 import com.hyper.flow.ui.theme.ThemeViewModel
 import com.hyper.flow.cloud.CloudState
 import com.hyper.flow.cloud.CloudViewModel
+import com.hyper.flow.cloud.DeviceProvisioning
 
 @Composable
 fun SettingsScreen(onLogout: () -> Unit, themeVm: ThemeViewModel = viewModel(), vm: SettingsViewModel = viewModel(), cloudVm: CloudViewModel = viewModel()) {
@@ -35,6 +38,12 @@ fun SettingsScreen(onLogout: () -> Unit, themeVm: ThemeViewModel = viewModel(), 
     val notificationPermissionRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { notificationPermission.value = it }
     var cloudEmail by remember { mutableStateOf("") }; var cloudPassword by remember { mutableStateOf("") }
     var cloudError by remember { mutableStateOf<String?>(null) }; var cloudBusy by remember { mutableStateOf(false) }
+    var pairingName by remember { mutableStateOf("Water Tank Controller") }
+    var pairing by remember { mutableStateOf<DeviceProvisioning?>(null) }
+    var revokeTarget by remember { mutableStateOf<String?>(null) }
+    val liveStatus by cloudVm.selectedStatus.collectAsState()
+    val selectedDeviceId by cloudVm.selectedDeviceId.collectAsState()
+    val clipboard = LocalClipboardManager.current
     var units by remember(config) { mutableStateOf(config.measurementUnits) }
     val imperial = units == MeasurementUnits.IMPERIAL
     val distanceUnit = if (imperial) "in" else "cm"
@@ -181,7 +190,54 @@ fun SettingsScreen(onLogout: () -> Unit, themeVm: ThemeViewModel = viewModel(), 
                 Text("This cloud account is separate from your local account. Connecting it does not upload your local password or existing data.", color = HfColors.TextMuted, style = MaterialTheme.typography.bodySmall)
             }
             if (cloudState == CloudState.CONNECTED) {
-                cloudDevices.forEach { Text("${it.name} · ${it.dataSource}", color = HfColors.TextMuted) }
+                Text("Paired hardware devices", color = HfColors.TextPrimary, style = MaterialTheme.typography.titleSmall)
+                if (cloudDevices.isEmpty()) Text("No real devices are paired yet. Demo Mode data stays local and is never uploaded as hardware.", color = HfColors.TextMuted)
+                cloudDevices.forEach { device ->
+                    FilterChip(
+                        selected = selectedDeviceId == device.id,
+                        onClick = { cloudVm.selectDevice(device.id) },
+                        enabled = !device.revoked,
+                        label = { Text("${device.name} · ${device.id}") }
+                    )
+                }
+                selectedDeviceId?.let { id ->
+                    val selected = cloudDevices.firstOrNull { it.id == id }
+                    if (selected != null) {
+                        val age = selected.lastSeenMs?.let { (System.currentTimeMillis() - it).coerceAtLeast(0) }
+                        Text("Device ${if (age != null && age < 20_000) "online" else "offline / stale"} · last seen ${age?.div(1000)?.let { "${it}s ago" } ?: "never"}", color = if (age != null && age < 20_000) HfColors.Success else HfColors.Warning)
+                        liveStatus?.let { h ->
+                            Text("Source: REAL HARDWARE · level ${h.levelPct?.let { "%.1f%%".format(it) } ?: "unavailable"} · distance ${h.distanceCm?.let { "%.1f cm".format(it) } ?: "unavailable"}", color = HfColors.TextMuted)
+                            Text("Mode ${h.pumpMode ?: "unknown"} · relay output ${h.relayOutputState ?: "unknown"} · motor ${h.pumpStatus ?: "unknown"}", color = HfColors.TextMuted)
+                            Text("Overflow ${h.overflowFloatState ?: "unknown"} · source ${h.sourceLowFloatState ?: "unknown"} · sensor ${h.ultrasonicStatus ?: "unknown"}", color = HfColors.TextMuted)
+                            if (h.faultCodes.isNotEmpty()) Text("Safety faults: ${h.faultCodes.joinToString()}", color = HfColors.Danger)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(enabled = !cloudBusy && !selected.revoked, onClick = {
+                                cloudBusy = true; cloudError = null
+                                cloudVm.rotateCredential(id) { token, error ->
+                                    pairing = token?.let { DeviceProvisioning(id, selected.name, it) }
+                                    cloudError = error; cloudBusy = false
+                                }
+                            }) { Text("Rotate device credential") }
+                            OutlinedButton(enabled = !cloudBusy && !selected.revoked, onClick = { revokeTarget = id }) { Text("Revoke device") }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    OutlinedTextField(pairingName, { pairingName = it }, label = { Text("New device name") }, singleLine = true, modifier = Modifier.weight(1f))
+                    Button(enabled = pairingName.isNotBlank() && !cloudBusy, onClick = {
+                        cloudBusy = true; cloudError = null; pairing = null
+                        cloudVm.registerDevice(pairingName) { created, error -> pairing = created; cloudError = error; cloudBusy = false }
+                    }) { Text(if (cloudBusy) "Working…" else "Add device") }
+                }
+                pairing?.let { oneTime ->
+                    Text("One-time USB provisioning value. The token is shown only in this session; copy it before leaving.", color = HfColors.Warning, style = MaterialTheme.typography.bodySmall)
+                    Text("Device ID: ${oneTime.id}", color = HfColors.TextPrimary)
+                    OutlinedButton(onClick = { clipboard.setText(AnnotatedString(oneTime.id)) }) { Text("Copy device ID") }
+                    Text("Device token: ${oneTime.token}", color = HfColors.TextPrimary)
+                    OutlinedButton(onClick = { clipboard.setText(AnnotatedString(oneTime.token)) }) { Text("Copy one-time token") }
+                    Text("Keep the 9 V pump supply disconnected during provisioning. Rotate the credential if it is lost.", color = HfColors.Warning, style = MaterialTheme.typography.bodySmall)
+                }
                 if (Build.VERSION.SDK_INT >= 33 && !notificationPermission.value) {
                     OutlinedButton(onClick = { notificationPermissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Enable safety notifications") }
                 } else Text("Safety notifications ${if (notificationPermission.value) "enabled" else "unavailable"}", color = HfColors.TextMuted)
@@ -190,6 +246,18 @@ fun SettingsScreen(onLogout: () -> Unit, themeVm: ThemeViewModel = viewModel(), 
             cloudError?.let { Text(it, color = HfColors.Danger) }
         }
         HfCard(Modifier.fillMaxWidth().staggerIn(5)) { Text("Local account", color = HfColors.TextPrimary, style = MaterialTheme.typography.titleMedium); Button(onClick = onLogout) { Text("Log out") } }
+    }
+    revokeTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { revokeTarget = null },
+            title = { Text("Revoke device access?") },
+            text = { Text("The ESP8266 credential will stop working. It must be paired and provisioned again to reconnect.") },
+            confirmButton = { TextButton(onClick = {
+                cloudBusy = true
+                cloudVm.revokeDevice(target) { error -> cloudError = error; cloudBusy = false; revokeTarget = null; pairing = null }
+            }) { Text("Revoke") } },
+            dismissButton = { TextButton(onClick = { revokeTarget = null }) { Text("Cancel") } }
+        )
     }
 }
 

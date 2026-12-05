@@ -1,11 +1,13 @@
 export type CommandStatus = 'QUEUED' | 'SENT' | 'ACKNOWLEDGED' | 'COMPLETED' | 'REJECTED' | 'EXPIRED' | 'FAILED';
-export type DeviceRecord = { id: string; ownerUid: string; credentialHash: string; name: string; status?: Record<string, unknown> };
+export type DeviceRecord = { id: string; ownerUid: string; credentialHash: string; name: string; status?: Record<string, unknown>; configuration?: Record<string, unknown>; firmwareVersion?: string; registeredAt?: number; lastSeenAt?: number; revokedAt?: number | null };
 export type CommandRecord = { id: string; deviceId: string; ownerUid: string; idempotencyKey: string; payload: Record<string, unknown>; status: CommandStatus; createdAt: number; expiresAt: number; updatedAt: number; result?: string };
 export type Store = {
   ready(): Promise<boolean>;
   user(uid: string): Promise<Record<string, unknown>>;
   devices(uid: string): Promise<DeviceRecord[]>;
   device(id: string): Promise<DeviceRecord | null>;
+  createDevice(device: DeviceRecord): Promise<void>;
+  updateDevice(id: string, fields: Record<string, unknown>): Promise<void>;
   createCommand(command: CommandRecord): Promise<{ command: CommandRecord; created: boolean }>;
   command(deviceId: string, id: string): Promise<CommandRecord | null>;
   nextCommand(deviceId: string, now: number): Promise<CommandRecord | null>;

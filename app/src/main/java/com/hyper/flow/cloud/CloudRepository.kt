@@ -22,6 +22,8 @@ import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.tasks.await
+import org.json.JSONObject
+import java.util.UUID
 
 enum class CloudState { NOT_CONFIGURED, SIGNED_OUT, CONNECTING, CONNECTED, OFFLINE, SYNCING, SYNC_FAILED }
 
@@ -34,7 +36,17 @@ internal fun resolveCloudState(configured: Boolean, online: Boolean, signedIn: B
     else -> CloudState.CONNECTING
 }
 
-data class CloudDevice(val id: String, val name: String, val dataSource: String)
+data class CloudDevice(val id: String, val name: String, val dataSource: String, val lastSeenMs: Long? = null, val revoked: Boolean = false)
+data class DeviceProvisioning(val id: String, val name: String, val token: String)
+data class HardwareStatus(
+    val updatedAtMs: Long?, val timestampMs: Long?, val firmwareVersion: String?, val levelPct: Double?,
+    val distanceCm: Double?, val volumeLitres: Double?, val pumpMode: String?, val relayOutputState: String?,
+    val pumpStatus: String?, val overflowFloatState: String?, val sourceLowFloatState: String?,
+    val ultrasonicStatus: String?, val safetyState: String?, val faultCodes: List<String>, val wifiRssi: Long?
+)
+data class CloudCommand(val id: String, val status: String, val result: String?)
+data class HardwareReading(val timestampMs: Long, val levelPct: Double?, val distanceCm: Double?, val relayOutputState: String?, val pumpStatus: String?, val sensorStatus: String?, val faultCodes: List<String>)
+data class HardwareEvent(val id: String, val timestampMs: Long?, val category: String, val message: String, val isAlert: Boolean)
 
 class CloudRepository(context: Context) {
     private val appContext = context.applicationContext
@@ -96,6 +108,25 @@ class CloudRepository(context: Context) {
     suspend fun requestPumpCommand(deviceId: String, start: Boolean, idempotencyKey: String): String =
         backendApi.requestPumpCommand(deviceId, start, idempotencyKey)
 
+    suspend fun requestPumpMode(deviceId: String, mode: String): CloudCommand {
+        val response = JSONObject(backendApi.requestPumpMode(deviceId, mode, UUID.randomUUID().toString()))
+        return response.getJSONObject("command").let { CloudCommand(it.getString("id"), it.getString("status"), it.optString("result").ifBlank { null }) }
+    }
+
+    suspend fun requestPump(deviceId: String, start: Boolean): CloudCommand {
+        val response = JSONObject(backendApi.requestPumpCommand(deviceId, start, UUID.randomUUID().toString()))
+        return response.getJSONObject("command").let { CloudCommand(it.getString("id"), it.getString("status"), it.optString("result").ifBlank { null }) }
+    }
+
+    suspend fun registerDevice(name: String): DeviceProvisioning {
+        val response = JSONObject(backendApi.registerDevice(name))
+        val device = response.getJSONObject("device")
+        return DeviceProvisioning(device.getString("id"), device.getString("name"), response.getJSONObject("provisioning").getString("deviceToken"))
+    }
+
+    suspend fun rotateDeviceCredential(deviceId: String): String = JSONObject(backendApi.rotateDeviceCredential(deviceId)).getJSONObject("provisioning").getString("deviceToken")
+    suspend fun revokeDevice(deviceId: String) { backendApi.revokeDevice(deviceId) }
+
     suspend fun registerToken() = registerToken(FirebaseMessaging.getInstance().token.await())
 
     suspend fun registerToken(token: String) {
@@ -127,10 +158,86 @@ class CloudRepository(context: Context) {
         val registration: ListenerRegistration = store.collection("devices").whereEqualTo("ownerUid", uid)
             .addSnapshotListener { snapshot: QuerySnapshot?, error ->
                 if (error != null) { firestoreReachable.value = false; trySend(emptyList()) }
-                else { firestoreReachable.value = true; trySend(snapshot?.documents.orEmpty().map { d -> CloudDevice(d.id, d.getString("name") ?: d.id, d.getString("dataSource") ?: "HARDWARE") }) }
+                else { firestoreReachable.value = true; trySend(snapshot?.documents.orEmpty().map { d -> CloudDevice(d.id, d.getString("name") ?: d.id, d.getString("dataSource") ?: "HARDWARE", d.getTimestamp("lastSeenAt")?.toDate()?.time, d.get("revokedAt") != null) }) }
             }
         awaitClose { registration.remove() }
     } }
+
+    fun listenDeviceStatus(deviceId: String): Flow<HardwareStatus?> = callbackFlow {
+        val user = auth?.currentUser
+        val store = firestore
+        if (user == null || store == null || !deviceId.matches(Regex("[A-Za-z0-9_-]{1,100}"))) { trySend(null); close(); return@callbackFlow }
+        val registration = store.collection("devices").document(deviceId).collection("status").document("latest")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) { firestoreReachable.value = false; trySend(null) }
+                else {
+                    firestoreReachable.value = true
+                    val d = snapshot?.data
+                    if (d == null || d["dataSource"] != "HARDWARE") trySend(null)
+                    else trySend(HardwareStatus(
+                        updatedAtMs = (d["updatedAt"] as? com.google.firebase.Timestamp)?.toDate()?.time,
+                        timestampMs = (d["timestamp"] as? Number)?.toLong(),
+                        firmwareVersion = d["firmwareVersion"] as? String,
+                        levelPct = (d["levelPct"] as? Number)?.toDouble(),
+                        distanceCm = (d["waterDistanceCm"] as? Number)?.toDouble(),
+                        volumeLitres = (d["tankVolumeLitres"] as? Number)?.toDouble(),
+                        pumpMode = d["mode"] as? String, relayOutputState = d["relayOutputState"] as? String,
+                        pumpStatus = d["pumpStatus"] as? String, overflowFloatState = d["overflowFloatState"] as? String,
+                        sourceLowFloatState = d["sourceLowFloatState"] as? String, ultrasonicStatus = d["ultrasonicStatus"] as? String,
+                        safetyState = d["safetyState"] as? String, faultCodes = (d["faultCodes"] as? List<*>)?.mapNotNull { it as? String }.orEmpty(),
+                        wifiRssi = (d["wifiRssi"] as? Number)?.toLong()
+                    ))
+                }
+            }
+        awaitClose { registration.remove() }
+    }
+
+    fun listenCommand(deviceId: String, commandId: String): Flow<CloudCommand?> = callbackFlow {
+        val store = firestore
+        if (auth?.currentUser == null || store == null) { trySend(null); close(); return@callbackFlow }
+        val registration = store.collection("devices").document(deviceId).collection("commands").document(commandId)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) { firestoreReachable.value = false; trySend(null) }
+                else if (snapshot?.exists() != true) trySend(null)
+                else trySend(CloudCommand(snapshot.id, snapshot.getString("status") ?: "UNKNOWN", snapshot.getString("result")))
+            }
+        awaitClose { registration.remove() }
+    }
+
+    fun listenHardwareHistory(deviceId: String): Flow<List<HardwareReading>> = callbackFlow {
+        val store = firestore
+        if (auth?.currentUser == null || store == null) { trySend(emptyList()); close(); return@callbackFlow }
+        val registration = store.collection("devices").document(deviceId).collection("readings")
+            .orderBy("timestamp", com.google.firebase.firestore.Query.Direction.DESCENDING).limit(100)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) { firestoreReachable.value = false; trySend(emptyList()) }
+                else {
+                    firestoreReachable.value = true
+                    trySend(snapshot?.documents.orEmpty().filter { it.getString("dataSource") == "HARDWARE" }.mapNotNull { d ->
+                        val timestamp = (d.get("timestamp") as? Number)?.toLong() ?: return@mapNotNull null
+                        HardwareReading(timestamp, (d.get("levelPct") as? Number)?.toDouble(), (d.get("waterDistanceCm") as? Number)?.toDouble(), d.getString("relayOutputState"), d.getString("pumpStatus"), d.getString("ultrasonicStatus"), (d.get("faultCodes") as? List<*>)?.mapNotNull { it as? String }.orEmpty())
+                    })
+                }
+            }
+        awaitClose { registration.remove() }
+    }
+
+    fun listenHardwareEvents(deviceId: String): Flow<List<HardwareEvent>> = callbackFlow {
+        val store = firestore
+        if (auth?.currentUser == null || store == null) { trySend(emptyList()); close(); return@callbackFlow }
+        val registration = store.collection("devices").document(deviceId).collection("events")
+            .orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING).limit(100)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) { firestoreReachable.value = false; trySend(emptyList()) }
+                else {
+                    firestoreReachable.value = true
+                    trySend(snapshot?.documents.orEmpty().filter { it.getString("dataSource") == "HARDWARE" }.map { d ->
+                        HardwareEvent(d.id, d.getTimestamp("createdAt")?.toDate()?.time, d.getString("category") ?: "SAFETY_EVENT", d.getString("message") ?: "", d.getBoolean("isAlert") == true)
+                    })
+                }
+            }
+        awaitClose { registration.remove() }
+    }
 
     private suspend fun upsertProfile() {
         val user = auth?.currentUser ?: return

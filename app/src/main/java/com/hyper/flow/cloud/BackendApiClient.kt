@@ -18,6 +18,21 @@ class BackendApiClient(private val tokenProvider: suspend (forceRefresh: Boolean
         return request("/v1/devices/${safeDeviceId(deviceId)}/commands", "POST", body, idempotencyKey)
     }
 
+    suspend fun requestPumpMode(deviceId: String, mode: String, idempotencyKey: String): String {
+        require(mode == "AUTO" || mode == "MANUAL")
+        require(idempotencyKey.length in 8..128)
+        val body = JSONObject().put("type", "SET_MODE").put("parameters", JSONObject().put("mode", mode)).toString()
+        return request("/v1/devices/${safeDeviceId(deviceId)}/commands", "POST", body, idempotencyKey)
+    }
+
+    suspend fun registerDevice(name: String): String {
+        val body = JSONObject().put("name", name.trim()).toString()
+        return request("/v1/devices", "POST", body)
+    }
+
+    suspend fun rotateDeviceCredential(deviceId: String): String = request("/v1/devices/${safeDeviceId(deviceId)}/credential/rotate", "POST", "{}")
+    suspend fun revokeDevice(deviceId: String): String = request("/v1/devices/${safeDeviceId(deviceId)}/revoke", "POST", "{}")
+
     private suspend fun request(path: String, method: String = "GET", body: String? = null, idempotencyKey: String? = null): String {
         val base = BuildConfig.BACKEND_BASE_URL.trimEnd('/')
         require(base.isNotBlank()) { "Backend URL is not configured" }
