@@ -29,9 +29,11 @@ Render supplies `PORT` to web services and also sets platform metadata variables
 
 | Variable / file | Status | Remaining action |
 | --- | --- | --- |
-| `NODE_ENV=production` | Declared in `render.yaml`; dashboard connection not yet verified | Apply the Blueprint or set in the Render service. |
-| `FIREBASE_PROJECT_ID=hyperflow-water-2026` | Declared in `render.yaml`; dashboard connection not yet verified | Apply the Blueprint or set in the Render service. |
-| `FCM_ENABLED=false` | Declared in `render.yaml`; dashboard connection not yet verified | Leave false until FCM is intentionally enabled and verified. |
-| `FIREBASE_SERVICE_ACCOUNT_PATH=/etc/secrets/firebase-admin.json` | Declared in `render.yaml`; dashboard connection not yet verified | Upload a matching Admin JSON Secret File after key creation is approved. |
+| `NODE_ENV=production` | Saved in the Render service environment | Applies on a future deploy. |
+| `FIREBASE_PROJECT_ID=hyperflow-water-2026` | Saved in the Render service environment | Applies on a future deploy. |
+| `FCM_ENABLED=false` | Declared in `render.yaml`; not entered in the Render dashboard | Optional and defaults to false; keep disabled until FCM is intentionally enabled and verified. |
+| `FIREBASE_SERVICE_ACCOUNT_PATH=/etc/secrets/firebase-admin.json` | Saved in the Render service environment | Upload a matching Admin JSON Secret File after key creation is approved. |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | Not configured | Use only if not using the Secret File path. |
 | `PORT` | Render managed | No action. |
+
+The Render dashboard created a Free Node web service named `hyperflow-backend` linked to `DakshDagar001/hyperflow-iot`, branch `main`. Its creation form used root `backend/`, build command `npm ci && npm run build`, and start command `npm start`. The initial deployment was started by the dashboard and then canceled; no successful deployment or production connectivity is claimed. Health check `/health/ready` is defined in `render.yaml`; the saved dashboard health-check setting was not verified. No Admin Secret File is present.
