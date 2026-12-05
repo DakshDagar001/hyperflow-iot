@@ -19,7 +19,7 @@ The Render service runs only `backend/`. Configure the service root as `backend`
 
 Render supports plaintext Secret Files at runtime under `/etc/secrets/<filename>`. The Blueprint sets the non-secret path `FIREBASE_SERVICE_ACCOUNT_PATH=/etc/secrets/firebase-admin.json`. Upload the service-account JSON in the Render service's **Environment → Secret Files** with the filename `firebase-admin.json`. Secret Files are not represented as secret contents in `render.yaml`; upload them in the dashboard. Saving environment variables with **Save only** avoids triggering a deploy, and the values take effect on the next deploy.
 
-Do not create a Firebase Admin key until its creation has been approved and the required account permission is confirmed. If a credential has not been created, the path is configured but the file is pending; readiness will not pass until a valid credential and Firestore database are available.
+Create a Firebase Admin key only for the server-side service account and keep the JSON outside Git. The Render Secret File must be named `firebase-admin.json` to match the configured path. Readiness will not pass until a valid credential and Firestore database are available in the running service.
 
 ## Automatically supplied by Render
 
@@ -31,9 +31,10 @@ Render supplies `PORT` to web services and also sets platform metadata variables
 | --- | --- | --- |
 | `NODE_ENV=production` | Saved in the Render service environment | Applies on a future deploy. |
 | `FIREBASE_PROJECT_ID=hyperflow-water-2026` | Saved in the Render service environment | Applies on a future deploy. |
-| `FCM_ENABLED=false` | Declared in `render.yaml`; not entered in the Render dashboard | Optional and defaults to false; keep disabled until FCM is intentionally enabled and verified. |
-| `FIREBASE_SERVICE_ACCOUNT_PATH=/etc/secrets/firebase-admin.json` | Saved in the Render service environment | Upload a matching Admin JSON Secret File after key creation is approved. |
+| `FCM_ENABLED=false` | Declared in `render.yaml`; not entered in the Render dashboard | Optional and defaults to false; FCM remains disabled. |
+| `FIREBASE_SERVICE_ACCOUNT_PATH=/etc/secrets/firebase-admin.json` | Saved in the Render service environment | Matches the Secret File name below. |
+| `firebase-admin.json` | Saved in Render Secret Files using **Save only** | Applies on the next deploy; do not print or commit its contents. |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | Not configured | Use only if not using the Secret File path. |
 | `PORT` | Render managed | No action. |
 
-The Render dashboard created a Free Node web service named `hyperflow-backend` linked to `DakshDagar001/hyperflow-iot`, branch `main`. Its creation form used root `backend/`, build command `npm ci && npm run build`, and start command `npm start`. The initial deployment was started by the dashboard and then canceled; no successful deployment or production connectivity is claimed. Health check `/health/ready` is defined in `render.yaml`; the saved dashboard health-check setting was not verified. No Admin Secret File is present.
+The Render dashboard has a Free Node web service named `hyperflow-backend` linked to `DakshDagar001/hyperflow-iot`, branch `main`, in Singapore. Settings confirm root `backend/`, build command `npm ci && npm run build`, and start command `npm start`. The Blueprint declares health check `/health/ready`, but the dashboard health-check field is blank. The first dashboard deployment was canceled; the latest deployment for commit `97b9ae7` failed during startup before the Secret File was added. The Secret File was subsequently saved with **Save only**, so it will not be available to the service until a future deploy. No successful Render deployment or production connectivity through Render is claimed. The local credential was verified against the production Firestore database using a read-only request.
