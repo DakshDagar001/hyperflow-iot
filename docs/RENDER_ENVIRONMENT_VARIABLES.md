@@ -21,6 +21,10 @@ Render supports plaintext Secret Files at runtime under `/etc/secrets/<filename>
 
 Create a Firebase Admin key only for the server-side service account and keep the JSON outside Git. The Render Secret File must be named `firebase-admin.json` to match the configured path. Readiness will not pass until a valid credential and Firestore database are available in the running service.
 
+## Firebase production resources
+
+The project `hyperflow-water-2026` has a Standard Firestore Native default database in `asia-southeast1` (Singapore). The production Firestore rules and required composite index are deployed. Email/Password sign-in is enabled; passwordless email-link sign-in is off. The Render identity `hyperflow-render-backend@hyperflow-water-2026.iam.gserviceaccount.com` has only the project role `roles/datastore.user`. The corresponding JSON key is stored locally outside the repository at `%USERPROFILE%\.hyperflow-secrets\firebase-admin.json` and as the Render Secret File below.
+
 ## Automatically supplied by Render
 
 Render supplies `PORT` to web services and also sets platform metadata variables such as `RENDER`, `RENDER_SERVICE_ID`, `RENDER_SERVICE_NAME`, and `RENDER_EXTERNAL_URL`. This backend reads only `PORT`; the other metadata variables are not used by the current code. No backend public URL, CORS, custom device secret, or other notification variable is currently read by the production source.
