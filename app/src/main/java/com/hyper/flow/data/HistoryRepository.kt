@@ -1,6 +1,5 @@
 package com.hyper.flow.data
 
-import kotlinx.coroutines.flow.Flow
 import java.util.Calendar
 
 enum class HistoryRange(val label: String, val durationMs: Long) {
@@ -13,7 +12,6 @@ object HistoryFilter {
     } else now - range.durationMs
 }
 
-class HistoryRepository(private val dao: HistoryDao) {
-    fun observeSamplesSince(from: Long): Flow<List<LevelSampleEntity>> = dao.samplesSince(from)
-    fun observeEventsSince(from: Long): Flow<List<DeviceEventEntity>> = dao.eventsSince(from)
-}
+data class HistorySample(val id: String, val timestamp: Long, val levelPct: Float, val simulated: Boolean = false)
+data class HistoryEvent(val id: String, val timestamp: Long, val title: String, val code: String, val severity: String, val simulated: Boolean = false)
+data class AlertRecord(val id: String, val eventType: String, val title: String, val description: String, val timestamp: Long, val severity: String, val simulated: Boolean = false, val isRead: Boolean = false, val resolved: Boolean = false)

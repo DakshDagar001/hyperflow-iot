@@ -24,6 +24,8 @@ import com.hyper.flow.device.DeviceState
 import com.hyper.flow.device.PumpMode
 import com.hyper.flow.device.Severity
 import com.hyper.flow.ui.theme.HfColors
+import com.hyper.flow.ui.demo.DemoIndicator
+import com.hyper.flow.ui.demo.DemoIndicatorKind
 import com.hyper.flow.ui.theme.ThemeMode
 import com.hyper.flow.ui.theme.ThemeViewModel
 import com.hyper.flow.cloud.CloudViewModel
@@ -97,7 +99,7 @@ fun HomeScreen(vm: DashboardViewModel = viewModel(), themeVm: ThemeViewModel = v
         } else {
         // Status pills
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (s.simulated) DotPill("DEMO · SIMULATED DATA", HfColors.Warning, pulse = false)
+            DemoIndicator(s.simulated, DemoIndicatorKind.DASHBOARD)
             if (s.safetyLocked) DotPill("INTERLOCK ACTIVE", HfColors.Danger, pulse = true)
             else DotPill("INTERLOCKS SAFE", HfColors.Success, pulse = true)
         }

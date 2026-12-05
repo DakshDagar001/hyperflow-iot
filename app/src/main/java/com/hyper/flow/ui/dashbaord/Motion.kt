@@ -23,11 +23,14 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import androidx.compose.ui.platform.LocalContext
 import android.provider.Settings
+import com.hyper.flow.data.AppPrefs
 
 @Composable
 fun rememberAnimationsEnabled(): Boolean {
     val context = LocalContext.current
-    return remember(context) { runCatching { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f }.getOrDefault(true) }
+    val reduced by AppPrefs(context).reducedMotion.collectAsState(initial = false)
+    val systemEnabled = remember(context) { runCatching { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f }.getOrDefault(true) }
+    return systemEnabled && !reduced
 }
 
 /** Fade + slide up, staggered by index. Runs once when the item first appears. */

@@ -86,6 +86,19 @@ describe('HyperFlow API foundation', () => {
     expect((await other.inject({ url: '/v1/devices/tank-1', headers: { authorization: 'Bearer valid-user-token' } })).statusCode).toBe(404);
     await other.close();
   });
+  it('renames only an owned device and validates the name', async () => {
+    const headers = { authorization: 'Bearer valid-user-token' };
+    const renamed = await app.inject({ method: 'PUT', url: '/v1/devices/tank-1/name', headers, payload: { name: 'Basement Tank' } });
+    expect(renamed.statusCode).toBe(200);
+    expect(renamed.json()).toMatchObject({ accepted: true, name: 'Basement Tank' });
+    expect((await store.device('tank-1'))?.name).toBe('Basement Tank');
+
+    const invalid = await app.inject({ method: 'PUT', url: '/v1/devices/tank-1/name', headers, payload: { name: ' ' } });
+    expect(invalid.statusCode).toBe(400);
+    const other = buildApp({ store, verifyUser: async () => ({ uid: 'other-user' }) }); await other.ready();
+    expect((await other.inject({ method: 'PUT', url: '/v1/devices/tank-1/name', headers, payload: { name: 'Stolen' } })).statusCode).toBe(404);
+    await other.close();
+  });
   it('rejects malformed requests and simulated telemetry', async () => {
     const bad = await app.inject({ method:'POST', url:'/v1/devices/tank-1/commands', headers:{authorization:'Bearer valid-user-token'}, payload:{type:'START'} });
     expect(bad.statusCode).toBe(400);

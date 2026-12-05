@@ -7,6 +7,7 @@ import com.hyper.flow.data.SettingsRepository
 import com.hyper.flow.data.ThresholdValidator
 import com.hyper.flow.device.SimulatedDevice
 import com.hyper.flow.device.TankConfig
+import com.hyper.flow.BuildConfig
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
@@ -18,14 +19,18 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     private val _errors = MutableStateFlow<Map<String, String>>(emptyMap())
     val errors: StateFlow<Map<String, String>> = _errors.asStateFlow()
     val deviceName = repo.deviceName.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "Water Tank Controller")
-    init { viewModelScope.launch { config.collect { SimulatedDevice.updateConfig(it) } } }
-    fun save(value: TankConfig) = viewModelScope.launch {
+    init { viewModelScope.launch { config.collect { if (BuildConfig.DEBUG) SimulatedDevice.updateConfig(it) } } }
+    fun save(value: TankConfig, onResult: (Boolean) -> Unit = {}) = viewModelScope.launch {
         _errors.value = ThresholdValidator.validate(value)
-        if (_errors.value.isEmpty()) { repo.save(value); SimulatedDevice.updateConfig(value); SimulatedDevice.setDemoMode(value.demoMode); _saved.value = true }
+        if (_errors.value.isEmpty()) { repo.save(value); if (BuildConfig.DEBUG) SimulatedDevice.updateConfig(value); _saved.value = true; onResult(true) } else onResult(false)
     }
-    fun reset() = viewModelScope.launch { repo.reset(); SimulatedDevice.updateConfig(TankConfig()); SimulatedDevice.setDemoMode(true); _errors.value = emptyMap(); _saved.value = true }
+    fun reset() = viewModelScope.launch { repo.reset(); if (BuildConfig.DEBUG) { SimulatedDevice.updateConfig(TankConfig()); SimulatedDevice.setDemoMode(false) }; _errors.value = emptyMap(); _saved.value = true }
+    fun setDemoMode(enabled: Boolean) = viewModelScope.launch {
+        if (!BuildConfig.DEBUG) return@launch
+        val updated = config.value.copy(demoMode = enabled)
+        repo.save(updated)
+        SimulatedDevice.updateConfig(updated)
+        SimulatedDevice.setDemoMode(enabled)
+    }
     fun changed() { _saved.value = false }
-    fun renameDevice(name: String) = viewModelScope.launch { if (name.isNotBlank()) { repo.renameDevice(name.trim()); SimulatedDevice.setDeviceName(name.trim()) } }
-    fun refreshDevice() = SimulatedDevice.refreshStatus()
-    fun disconnectDevice() = SimulatedDevice.setConnected(false)
 }

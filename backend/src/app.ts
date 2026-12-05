@@ -85,6 +85,15 @@ export function buildApp(options: Options): FastifyInstance {
     await options.store.updateDevice(deviceId, { configuration: config, updatedAt: Date.now() });
     return { accepted: true, configuration: config };
   });
+  app.put('/v1/devices/:deviceId/name', { preHandler: userAuth }, async req => {
+    const { deviceId } = z.object({ deviceId: safeId }).parse(req.params);
+    const { name } = z.object({ name: z.string().trim().min(1).max(80) }).parse(req.body);
+    const device = await options.store.device(deviceId);
+    if (!device || device.ownerUid !== req.userUid) throw app.httpErrors.notFound('Device not found');
+    if (device.revokedAt) throw app.httpErrors.conflict('Device is revoked');
+    await options.store.updateDevice(deviceId, { name, updatedAt: Date.now() });
+    return { accepted: true, name };
+  });
   app.post('/v1/devices/:deviceId/credential/rotate', { preHandler: userAuth }, async req => {
     const { deviceId } = idParam.parse(req.params); await ownedDevice(req.userUid!, deviceId);
     const deviceToken = randomBytes(32).toString('base64url');

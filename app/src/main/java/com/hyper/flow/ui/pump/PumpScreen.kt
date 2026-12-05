@@ -36,6 +36,8 @@ import com.hyper.flow.device.Interlock
 import com.hyper.flow.device.InterlockStatus
 import com.hyper.flow.device.PumpMode
 import com.hyper.flow.ui.dashboard.HfCard
+import com.hyper.flow.ui.demo.DemoIndicator
+import com.hyper.flow.ui.demo.DemoIndicatorKind
 import com.hyper.flow.ui.dashboard.StatusChip
 import com.hyper.flow.ui.dashboard.pulsingBorder
 import com.hyper.flow.ui.dashboard.staggerIn
@@ -69,7 +71,7 @@ fun PumpScreen(vm: PumpViewModel = viewModel(), cloudVm: CloudViewModel = viewMo
         if (!s.simulated) {
             CloudPumpCard(cloudVm)
         } else {
-        StatusChip("SIMULATED DATA", HfColors.Warning)
+        DemoIndicator(s.simulated, DemoIndicatorKind.PUMP)
 
         // Motor instrument
         HfCard(Modifier.fillMaxWidth().staggerIn(0)) {

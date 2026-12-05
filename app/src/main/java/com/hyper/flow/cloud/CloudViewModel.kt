@@ -16,6 +16,8 @@ import kotlinx.coroutines.launch
 class CloudViewModel(app: Application) : AndroidViewModel(app) {
     private val repository = CloudRepository(app)
     val state = repository.state.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), if (repository.isConfigured) CloudState.CONNECTING else CloudState.NOT_CONFIGURED)
+    val signedIn = repository.signedIn().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    val accountEmail: String? get() = repository.currentEmail()
     val devices = repository.listenDevices().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     private val _selectedDeviceId = MutableStateFlow<String?>(null)
     val selectedDeviceId = _selectedDeviceId.asStateFlow()
@@ -34,13 +36,25 @@ class CloudViewModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch { devices.collect { list -> if (list.none { it.id == _selectedDeviceId.value && !it.revoked }) _selectedDeviceId.value = list.firstOrNull { !it.revoked }?.id } }
     }
-    fun create(email: String, password: String, onResult: (String?) -> Unit) = viewModelScope.launch {
-        runCatching { repository.createAccount(email, password) }.onSuccess { onResult(null) }.onFailure { onResult(it.message ?: "Cloud account creation failed") }
+    fun create(name: String, email: String, password: String, onResult: (String?) -> Unit) = viewModelScope.launch {
+        runCatching { repository.createAccount(name, email, password) }.onSuccess { onResult(null) }.onFailure { onResult(it.message ?: "Cloud account creation failed") }
     }
     fun signIn(email: String, password: String, onResult: (String?) -> Unit) = viewModelScope.launch {
         runCatching { repository.signIn(email, password) }.onSuccess { onResult(null) }.onFailure { onResult(it.message ?: "Cloud sign-in failed") }
     }
     fun signOut() = repository.signOut()
+    fun updateDeviceConfig(deviceId: String, mode: String, on: Int, off: Int, runtime: Int, onResult: (String?) -> Unit) = viewModelScope.launch {
+        runCatching { repository.updateDeviceConfiguration(deviceId, mode, on, off, runtime) }
+            .onSuccess { onResult(null) }.onFailure { onResult(it.message ?: "Device configuration could not be saved") }
+    }
+    fun renameDevice(deviceId: String, name: String, onResult: (String?) -> Unit) = viewModelScope.launch {
+        runCatching { repository.renameCloudDevice(deviceId, name) }
+            .onSuccess { onResult(null) }.onFailure { onResult(it.message ?: "Device name could not be saved") }
+    }
+    fun refreshDeviceStatus(deviceId: String, onResult: (String?) -> Unit) = viewModelScope.launch {
+        runCatching { repository.deviceStatus(deviceId) }
+            .onSuccess { onResult(null) }.onFailure { onResult(it.message ?: "Device status could not be refreshed") }
+    }
     fun selectDevice(id: String) { if (devices.value.any { it.id == id && !it.revoked }) _selectedDeviceId.value = id }
     fun registerDevice(name: String, onResult: (DeviceProvisioning?, String?) -> Unit) = viewModelScope.launch {
         runCatching { repository.registerDevice(name) }.onSuccess { _selectedDeviceId.value = it.id; onResult(it, null) }.onFailure { onResult(null, it.message ?: "Device pairing failed") }

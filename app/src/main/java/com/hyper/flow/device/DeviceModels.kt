@@ -9,6 +9,11 @@ enum class InterlockStatus { ARMED, TRIPPED }
 enum class TankShape { RECTANGULAR, CYLINDRICAL }
 enum class MeasurementUnits { METRIC, IMPERIAL }
 enum class TimeFormat { TWELVE_HOUR, TWENTY_FOUR_HOUR }
+fun demoModeEnabled(isDebugBuild: Boolean, storedPreference: Boolean): Boolean = isDebugBuild && storedPreference
+sealed interface CommandResult {
+    data class Accepted(val message: String) : CommandResult
+    data class Rejected(val code: String, val reason: String) : CommandResult
+}
 
 @Immutable data class Alert(val severity: Severity, val title: String, val detail: String)
 @Immutable data class DeviceEvent(val timeMs: Long, val title: String, val code: String, val severity: Severity)
@@ -35,17 +40,17 @@ data class TankConfig(
     val maxRuntimeSec: Int = 45 * 60,
     val measurementUnits: MeasurementUnits = MeasurementUnits.METRIC,
     val timeFormat: TimeFormat = TimeFormat.TWENTY_FOUR_HOUR,
-    val demoMode: Boolean = true
+    val demoMode: Boolean = false
 )
 
 data class DeviceInfo(
-    val id: String = "simulated-esp8266",
+    val id: String = "",
     val name: String = "Water Tank Controller",
-    val connected: Boolean = true,
+    val connected: Boolean = false,
     val wifiRssi: Int = -54,
-    val lastCommunicationMs: Long = System.currentTimeMillis(),
-    val sensorOk: Boolean = true,
-    val firmwareVersion: String = "SIM 1.0.0",
+    val lastCommunicationMs: Long = 0L,
+    val sensorOk: Boolean = false,
+    val firmwareVersion: String = "Unknown",
     val reconnecting: Boolean = false,
     val type: String = "ESP8266 water controller"
 )
@@ -54,17 +59,17 @@ data class DeviceInfo(
 data class DeviceState(
     val config: TankConfig = TankConfig(),
     val deviceName: String = "Water Tank Controller",
-    val levelPct: Float = 68f,
+    val levelPct: Float = Float.NaN,
     val pumpOn: Boolean = false,
     val mode: PumpMode = PumpMode.AUTO,
-    val connected: Boolean = true,
-    val lastUpdateMs: Long = System.currentTimeMillis(),
+    val connected: Boolean = false,
+    val lastUpdateMs: Long = 0L,
     val overflowFloatTripped: Boolean = false,
     val sourceTankEmpty: Boolean = false,
-    val sensorOk: Boolean = true,
-    val simulated: Boolean = true,
+    val sensorOk: Boolean = false,
+    val simulated: Boolean = false,
     val inflowLpm: Float = 0f,
-    val outflowLpm: Float = 0.3f,
+    val outflowLpm: Float = 0f,
     val motorAmps: Float = 0f,
     val motorLimitAmps: Float = 6f,
     val runSeconds: Int = 0,

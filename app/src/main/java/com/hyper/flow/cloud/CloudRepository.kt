@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.QuerySnapshot
@@ -77,6 +78,8 @@ class CloudRepository(context: Context) {
         return manager.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
     }
 
+    fun signedIn(): Flow<Boolean> = authState()
+
     private fun authState(): Flow<Boolean> = callbackFlow {
         val firebaseAuth = auth
         if (firebaseAuth == null) { trySend(false); close(); return@callbackFlow }
@@ -85,23 +88,40 @@ class CloudRepository(context: Context) {
         awaitClose { firebaseAuth.removeAuthStateListener(listener) }
     }
 
-    suspend fun createAccount(email: String, password: String) {
+    suspend fun createAccount(name: String, email: String, password: String) {
         requireConfigured()
-        auth!!.createUserWithEmailAndPassword(email.trim(), password).await()
+        val result = auth!!.createUserWithEmailAndPassword(email.trim(), password).await()
+        result.user?.updateProfile(UserProfileChangeRequest.Builder().setDisplayName(name.trim()).build())?.await()
         upsertProfile()
-        registerToken()
+        runCatching { registerToken() }
     }
 
     suspend fun signIn(email: String, password: String) {
         requireConfigured()
         auth!!.signInWithEmailAndPassword(email.trim(), password).await()
         upsertProfile()
-        registerToken()
+        runCatching { registerToken() }
     }
 
     suspend fun idToken(forceRefresh: Boolean = false): String? = auth?.currentUser?.getIdToken(forceRefresh)?.await()?.token
 
     fun signOut() { auth?.signOut() }
+
+    suspend fun sendPasswordReset(email: String) {
+        requireConfigured()
+        auth!!.sendPasswordResetEmail(email.trim()).await()
+    }
+
+    fun currentEmail(): String? = auth?.currentUser?.email
+
+    suspend fun updateDeviceConfiguration(deviceId: String, mode: String, pumpOnPct: Int, pumpOffPct: Int, maxRuntimeSeconds: Int) {
+        val response = JSONObject(backendApi.updateDeviceConfiguration(deviceId, mode, pumpOnPct, pumpOffPct, maxRuntimeSeconds))
+        check(response.optBoolean("accepted")) { "Device configuration was not accepted" }
+    }
+
+    suspend fun renameCloudDevice(deviceId: String, name: String) {
+        backendApi.updateDeviceName(deviceId, name)
+    }
 
     suspend fun deviceStatus(deviceId: String): String = backendApi.deviceStatus(deviceId)
 

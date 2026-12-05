@@ -17,6 +17,8 @@ import com.hyper.flow.device.SimulatedDevice
 import com.hyper.flow.cloud.CloudViewModel
 import com.hyper.flow.cloud.CloudState
 import com.hyper.flow.ui.dashboard.HfCard
+import com.hyper.flow.ui.demo.DemoIndicator
+import com.hyper.flow.ui.demo.DemoIndicatorKind
 import com.hyper.flow.ui.dashboard.staggerIn
 import com.hyper.flow.ui.theme.HfColors
 import java.text.SimpleDateFormat
@@ -42,7 +44,7 @@ fun AlertsScreen(onBack: () -> Unit, vm: AlertsViewModel = viewModel(), cloudVm:
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = HfColors.Aqua) }
             Text("Alerts", color = HfColors.TextPrimary, style = MaterialTheme.typography.headlineMedium)
         }
-        if (s.simulated || events.any { it.simulated }) Text("SIMULATED DATA · In-app notifications", color = HfColors.Warning)
+        DemoIndicator(s.simulated || events.any { it.simulated }, DemoIndicatorKind.ALERTS)
         HfCard(Modifier.fillMaxWidth().staggerIn(0)) {
             Text("Active alerts", color = HfColors.TextPrimary, style = MaterialTheme.typography.titleMedium)
             val active = if (s.simulated) s.alerts else emptyList()

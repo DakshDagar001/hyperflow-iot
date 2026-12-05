@@ -32,6 +32,12 @@ class BackendApiClient(private val tokenProvider: suspend (forceRefresh: Boolean
 
     suspend fun rotateDeviceCredential(deviceId: String): String = request("/v1/devices/${safeDeviceId(deviceId)}/credential/rotate", "POST", "{}")
     suspend fun revokeDevice(deviceId: String): String = request("/v1/devices/${safeDeviceId(deviceId)}/revoke", "POST", "{}")
+    suspend fun updateDeviceName(deviceId: String, name: String): String = request("/v1/devices/${safeDeviceId(deviceId)}/name", "PUT", JSONObject().put("name", name.trim()).toString())
+    suspend fun updateDeviceConfiguration(deviceId: String, mode: String, pumpOnPct: Int, pumpOffPct: Int, maxRuntimeSeconds: Int): String {
+        require(mode == "AUTO" || mode == "MANUAL")
+        val body = JSONObject().put("mode", mode).put("pumpOnPct", pumpOnPct).put("pumpOffPct", pumpOffPct).put("maxRuntimeSeconds", maxRuntimeSeconds).toString()
+        return request("/v1/devices/${safeDeviceId(deviceId)}/config", "PUT", body)
+    }
 
     private suspend fun request(path: String, method: String = "GET", body: String? = null, idempotencyKey: String? = null): String {
         val base = BuildConfig.BACKEND_BASE_URL.trimEnd('/')

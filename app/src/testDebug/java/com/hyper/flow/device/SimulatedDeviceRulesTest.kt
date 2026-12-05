@@ -1,10 +1,16 @@
 package com.hyper.flow.device
 
 import kotlinx.coroutines.runBlocking
+import org.junit.Before
 import org.junit.Assert.*
 import org.junit.Test
 
 class SimulatedDeviceRulesTest {
+    @Before fun enableExplicitDebugDemoForSimulatorRules() {
+        SimulatedDevice.setDemoMode(true)
+        SimulatedDevice.updateConfig(TankConfig())
+    }
+
     @Test fun pumpThresholdChangesAreRecordedAsEvents() {
         SimulatedDevice.nudgeLevel(100f)
         SimulatedDevice.nudgeLevel(-90f)

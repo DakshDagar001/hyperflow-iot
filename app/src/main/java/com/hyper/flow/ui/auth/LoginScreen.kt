@@ -7,6 +7,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -21,17 +22,20 @@ fun LoginScreen(onLoggedIn: () -> Unit, onSignUp: () -> Unit, vm: AuthViewModel 
     var passwordError by remember { mutableStateOf<String?>(null) }
     val state by vm.state.collectAsState()
     val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    var resetMessage by remember { mutableStateOf<String?>(null) }
 
     fun submit() {
         emailError = Validators.email(email)
         passwordError = if (password.isEmpty()) "Enter your password" else null
         if (emailError == null && passwordError == null) {
-            focus.clearFocus()
+            keyboard?.hide(); focus.clearFocus()
             vm.login(email, password, onLoggedIn)
         }
     }
 
     AuthScaffold("Welcome back", "Log in to manage your tank and pump") {
+        if (!vm.firebaseConfigured) Text("Firebase is not configured for this application build. Check the Firebase project configuration and try again.", color = HfColors.Danger, modifier = Modifier.padding(bottom = 12.dp))
         HfTextField(
             value = email,
             onValueChange = { email = it; emailError = null; vm.clearError() },
@@ -51,11 +55,18 @@ fun LoginScreen(onLoggedIn: () -> Unit, onSignUp: () -> Unit, vm: AuthViewModel 
         )
         Spacer(Modifier.height(12.dp))
         ErrorBanner(state.error)
+        resetMessage?.let { Text(it, color = HfColors.Success, modifier = Modifier.padding(bottom = 8.dp)) }
+        TextButton(enabled = !state.loading && email.isNotBlank(), onClick = {
+            val error = Validators.email(email)
+            if (error != null) resetMessage = error else vm.resetPassword(email) { result ->
+                resetMessage = result ?: "Password reset email sent if this address has an account."
+            }
+        }) { Text("Forgot password?", color = HfColors.Aqua) }
         PrimaryButton("Log in", state.loading, ::submit)
         Spacer(Modifier.height(8.dp))
         TextButton(onClick = onSignUp) {
             Text("New here? Create an account", color = HfColors.Aqua)
         }
-        LocalStorageNote()
+        FirebaseAccountNote()
     }
 }

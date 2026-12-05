@@ -4,19 +4,12 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlin.random.Random
 
-sealed interface CommandResult {
-    data class Accepted(val message: String) : CommandResult
-    data class Rejected(val code: String, val reason: String) : CommandResult
-}
-
 /** Stands in for the ESP8266 until the hardware arrives (Phase 2). The device decides; the app only requests. */
 object SimulatedDevice {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var ticker: Job? = null
 
-    private val _state = MutableStateFlow(
-        DeviceState(events = listOf(DeviceEvent(System.currentTimeMillis(), "Simulator started", "SIM_START", Severity.INFO)))
-    )
+    private val _state = MutableStateFlow(DeviceState())
     val state: StateFlow<DeviceState> = _state.asStateFlow()
 
     internal fun autoPumpDecision(levelPct: Float, pumpOn: Boolean, config: TankConfig): Boolean = when {
@@ -29,12 +22,20 @@ object SimulatedDevice {
 
     fun updateConfig(config: TankConfig) = _state.update { it.copy(config = config, maxRuntimeSec = config.maxRuntimeSec) }
     fun setDeviceName(name: String) = _state.update { it.copy(deviceName = name) }
-    fun setDemoMode(enabled: Boolean) = _state.update {
-        val next = it.copy(simulated = enabled, connected = enabled, pumpOn = if (enabled) it.pumpOn else false, lastUpdateMs = if (enabled) System.currentTimeMillis() else it.lastUpdateMs)
-        if (enabled) next.withEvent("Demo mode enabled", "DEMO_MODE", Severity.INFO) else next
+    fun setDemoMode(enabled: Boolean) {
+        if (enabled) {
+            _state.update { current ->
+                val base = current.copy(simulated = true, connected = true, levelPct = 68f, sensorOk = true, lastUpdateMs = System.currentTimeMillis(), outflowLpm = 0.3f)
+                base.withEvent("Demo mode enabled", "DEMO_MODE", Severity.INFO)
+            }
+            start()
+        } else {
+            _state.update { current -> DeviceState(config = current.config, deviceName = current.deviceName, simulated = false) }
+        }
     }
 
     fun start() {
+        if (!_state.value.simulated) return
         if (ticker?.isActive == true) return
         ticker = scope.launch {
             while (isActive) {

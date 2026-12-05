@@ -7,6 +7,7 @@ import com.hyper.flow.device.TankConfig
 import com.hyper.flow.device.TankShape
 import com.hyper.flow.device.MeasurementUnits
 import com.hyper.flow.device.TimeFormat
+import com.hyper.flow.BuildConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -58,7 +59,7 @@ class SettingsRepository(private val context: Context) {
             maxRuntimeSec = p[Keys.maxRuntime] ?: 2700,
             measurementUnits = runCatching { MeasurementUnits.valueOf(p[Keys.units] ?: "METRIC") }.getOrDefault(MeasurementUnits.METRIC),
             timeFormat = runCatching { TimeFormat.valueOf(p[Keys.timeFormat] ?: "TWENTY_FOUR_HOUR") }.getOrDefault(TimeFormat.TWENTY_FOUR_HOUR),
-            demoMode = p[Keys.demoMode] ?: true
+            demoMode = com.hyper.flow.device.demoModeEnabled(BuildConfig.DEBUG, p[Keys.demoMode] ?: false)
         )
     }
     suspend fun save(c: TankConfig) { context.settingsStore.edit { p ->
@@ -69,7 +70,8 @@ class SettingsRepository(private val context: Context) {
         p[Keys.mount] = c.sensorMountingDistanceCm; p[Keys.emptyCal] = c.calibrationEmptyCm; p[Keys.fullCal] = c.calibrationFullCm
         p[Keys.on] = c.pumpOnPct; p[Keys.off] = c.pumpOffPct; p[Keys.low] = c.lowWarnPct
         p[Keys.high] = c.highWarnPct; p[Keys.critical] = c.criticalLowPct; p[Keys.automatic] = c.automaticEnabled
-        p[Keys.maxRuntime] = c.maxRuntimeSec; p[Keys.units] = c.measurementUnits.name; p[Keys.timeFormat] = c.timeFormat.name; p[Keys.demoMode] = c.demoMode
+        p[Keys.maxRuntime] = c.maxRuntimeSec; p[Keys.units] = c.measurementUnits.name; p[Keys.timeFormat] = c.timeFormat.name
+        if (BuildConfig.DEBUG) p[Keys.demoMode] = c.demoMode else p.remove(Keys.demoMode)
     } }
     val deviceName: Flow<String> = context.settingsStore.data.map { it[Keys.deviceName] ?: "Water Tank Controller" }
     suspend fun renameDevice(value: String) { context.settingsStore.edit { it[Keys.deviceName] = value } }

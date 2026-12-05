@@ -21,6 +21,8 @@ import com.hyper.flow.device.*
 import com.hyper.flow.ui.dashboard.HfCard
 import com.hyper.flow.ui.dashboard.staggerIn
 import com.hyper.flow.ui.dashboard.rememberAnimationsEnabled
+import com.hyper.flow.ui.demo.DemoIndicator
+import com.hyper.flow.ui.demo.DemoIndicatorKind
 import com.hyper.flow.ui.theme.HfColors
 import com.hyper.flow.cloud.CloudViewModel
 import com.hyper.flow.cloud.CloudState
@@ -34,21 +36,30 @@ import java.util.Locale
 private val ranges = HistoryRange.entries.map { it.label to it.durationMs }
 
 class HistoryViewModel(app: Application) : AndroidViewModel(app) {
-    private val repository = HistoryRepository(HyperFlowDatabase.get(app).historyDao())
     private val _range = MutableStateFlow(ranges[0])
     val range = _range.asStateFlow()
-    private val _loading = MutableStateFlow(true)
+    private val _loading = MutableStateFlow(false)
     val loading = _loading.asStateFlow()
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    val samples = _range.flatMapLatest { range ->
-        _loading.value = true
-        val start = HistoryFilter.since(HistoryRange.entries.first { it.label == range.first }, System.currentTimeMillis())
-        repository.observeSamplesSince(start)
-    }.onEach { _loading.value = false }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    val events = _range.flatMapLatest { range ->
-        val start = HistoryFilter.since(HistoryRange.entries.first { it.label == range.first }, System.currentTimeMillis())
-        repository.observeEventsSince(start)
+    private val debugSamples = MutableStateFlow<List<HistorySample>>(emptyList())
+    init {
+        viewModelScope.launch {
+            var lastSample = 0L
+            SimulatedDevice.state.collect { state ->
+                val now = System.currentTimeMillis()
+                if (state.simulated && state.sensorOk && now - lastSample >= 10_000) {
+                    debugSamples.update { (it + HistorySample("demo-$now", now, state.levelPct, true)).takeLast(500) }
+                    lastSample = now
+                }
+            }
+        }
+    }
+    val samples = combine(_range, debugSamples) { selected, list ->
+        val start = HistoryFilter.since(HistoryRange.entries.first { it.label == selected.first }, System.currentTimeMillis())
+        list.filter { it.timestamp >= start }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val events = combine(_range, SimulatedDevice.state) { selected, state ->
+        val start = HistoryFilter.since(HistoryRange.entries.first { it.label == selected.first }, System.currentTimeMillis())
+        if (!state.simulated) emptyList() else state.events.filter { it.timeMs >= start }.map { HistoryEvent(it.timeMs.toString(), it.timeMs, it.title, it.code, it.severity.name, true) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     fun setRange(value: Pair<String, Long>) { _range.value = value }
 }
@@ -75,7 +86,7 @@ fun HistoryScreen(vm: HistoryViewModel = viewModel(), cloudVm: CloudViewModel = 
     val line = HfColors.Aqua; val pumpOn = HfColors.Success; val pumpOff = HfColors.Blue; val low = HfColors.Warning; val high = HfColors.Danger
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("History", color = HfColors.TextPrimary, style = MaterialTheme.typography.headlineMedium)
-        if (samples.any { it.simulated } || events.any { it.simulated }) Text("SIMULATED DATA · Local history", color = HfColors.Warning)
+        DemoIndicator(samples.any { it.simulated } || events.any { it.simulated }, DemoIndicatorKind.HISTORY)
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { ranges.forEach { r -> FilterChip(selection == r, { vm.setRange(r) }, label = { Text(r.first) }) } }
         HfCard(Modifier.fillMaxWidth().staggerIn(0)) {
             Text("Tank level", color = HfColors.TextPrimary, style = MaterialTheme.typography.titleMedium)

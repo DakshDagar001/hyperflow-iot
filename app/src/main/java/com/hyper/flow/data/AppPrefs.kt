@@ -12,15 +12,14 @@ private val Context.dataStore by preferencesDataStore("hyperflow_prefs")
 
 class AppPrefs(private val context: Context) {
     private val onboardedKey = booleanPreferencesKey("onboarded")
-    private val sessionKey = stringPreferencesKey("session_user_id")
     private val themeKey = stringPreferencesKey("theme_mode")
+    private val reducedMotionKey = booleanPreferencesKey("reduced_motion")
 
     val onboarded: Flow<Boolean> = context.dataStore.data.map { it[onboardedKey] ?: false }
-    val sessionUserId: Flow<String?> = context.dataStore.data.map { it[sessionKey] }
     val themeMode: Flow<String> = context.dataStore.data.map { it[themeKey] ?: "SYSTEM" }
+    val reducedMotion: Flow<Boolean> = context.dataStore.data.map { it[reducedMotionKey] ?: false }
 
     suspend fun setOnboarded() { context.dataStore.edit { it[onboardedKey] = true } }
-    suspend fun setSession(userId: String) { context.dataStore.edit { it[sessionKey] = userId } }
-    suspend fun clearSession() { context.dataStore.edit { it.remove(sessionKey) } }
     suspend fun setThemeMode(value: String) { context.dataStore.edit { it[themeKey] = value } }
+    suspend fun setReducedMotion(value: Boolean) { context.dataStore.edit { it[reducedMotionKey] = value } }
 }
