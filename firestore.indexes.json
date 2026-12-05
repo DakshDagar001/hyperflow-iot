@@ -1,0 +1,7 @@
+{
+  "indexes": [
+    { "collectionGroup": "commands", "queryScope": "COLLECTION", "fields": [ { "fieldPath": "status", "order": "ASCENDING" }, { "fieldPath": "createdAt", "order": "ASCENDING" } ] },
+    { "collectionGroup": "commands", "queryScope": "COLLECTION_GROUP", "fields": [ { "fieldPath": "expiresAt", "order": "ASCENDING" } ] }
+  ],
+  "fieldOverrides": []
+}

@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  android:
+    name: Android build, unit tests, and lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Assemble debug APK
+        run: ./gradlew assembleDebug
+      - name: Run unit tests
+        run: ./gradlew test
+      - name: Run lint
+        run: ./gradlew lint
+
+  backend:
+    name: Backend typecheck, tests, build, and Firestore rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+      - name: Typecheck
+        working-directory: backend
+        run: npm run typecheck
+      - name: Run API tests
+        working-directory: backend
+        run: npm test
+      - name: Build production backend
+        working-directory: backend
+        run: npm run build
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools
+      - name: Run Firestore rules tests in emulator
+        run: firebase emulators:exec --only firestore --project demo-hyperflow-rules "npm --prefix backend run test:rules"

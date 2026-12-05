@@ -1,0 +1,22 @@
+export type CommandStatus = 'QUEUED' | 'SENT' | 'ACKNOWLEDGED' | 'COMPLETED' | 'REJECTED' | 'EXPIRED' | 'FAILED';
+export type DeviceRecord = { id: string; ownerUid: string; credentialHash: string; name: string; status?: Record<string, unknown> };
+export type CommandRecord = { id: string; deviceId: string; ownerUid: string; idempotencyKey: string; payload: Record<string, unknown>; status: CommandStatus; createdAt: number; expiresAt: number; updatedAt: number; result?: string };
+export type Store = {
+  ready(): Promise<boolean>;
+  user(uid: string): Promise<Record<string, unknown>>;
+  devices(uid: string): Promise<DeviceRecord[]>;
+  device(id: string): Promise<DeviceRecord | null>;
+  createCommand(command: CommandRecord): Promise<{ command: CommandRecord; created: boolean }>;
+  command(deviceId: string, id: string): Promise<CommandRecord | null>;
+  nextCommand(deviceId: string, now: number): Promise<CommandRecord | null>;
+  ack(deviceId: string, id: string, status: 'ACKNOWLEDGED' | 'COMPLETED' | 'REJECTED' | 'FAILED', result?: string): Promise<CommandRecord | null>;
+  expire(now: number): Promise<number>;
+  addReading(deviceId: string, readingId: string, data: Record<string, unknown>): Promise<boolean>;
+  saveStatus(deviceId: string, data: Record<string, unknown>): Promise<void>;
+  addDeviceEvent(deviceId: string, eventId: string, data: Record<string, unknown>): Promise<boolean>;
+  addNotification(uid: string, eventId: string, data: Record<string, unknown>): Promise<boolean>;
+  markNotificationDelivered(uid: string, eventId: string): Promise<void>;
+  tokens(uid: string): Promise<Array<{ id: string; token: string }>>;
+  saveToken(uid: string, token: string): Promise<void>;
+  deleteToken(uid: string, token: string): Promise<void>;
+};
