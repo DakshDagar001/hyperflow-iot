@@ -2,7 +2,7 @@
 
 ## Live backend audit
 
-Service: `https://hyperflow-backend-rsox.onrender.com`, existing Render Web Service `hyperflow-backend`, Node Free in Singapore, connected to `DakshDagar001/hyperflow-iot` on `main`. Dashboard-observed source was commit `48b15aa`, Live. Root directory is `backend/`, build is `npm ci && npm run build`, start is `npm start`, and auto-deploy is enabled. The repo Blueprint health path is `/health/ready`; at inspection the dashboard health-check field itself was blank. The running server returns `/health/live` and `/health/ready` 200. `/` returned 404 before this Phase 4 root route is deployed. Readiness checks Firestore by reading `_health/ready`; do not expose the low-level error to clients.
+Service: `https://hyperflow-backend-rsox.onrender.com`, existing Render Web Service `hyperflow-backend`, Node Free in Singapore, connected to `DakshDagar001/hyperflow-iot` on `main`. The dashboard showed source commit `48b15aa` Live before Phase 4; after pushing Phase 4, the new safe root route became live. Root directory is `backend/`, build is `npm ci && npm run build`, start is `npm start`, and auto-deploy is enabled. The repo Blueprint health path is `/health/ready`; the Render dashboard health-check field was blank at inspection, so its control-panel value remains unverified. Post-deploy probes: `/` 200 (201 ms), `/health/live` 200 (119 ms), `/health/ready` 200 (2,568 ms). Readiness checks Firestore by reading `_health/ready`; do not expose the low-level error to clients.
 
 ## Hardware inventory observed
 
