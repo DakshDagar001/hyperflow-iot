@@ -272,7 +272,10 @@ private fun buildHardwareSnapshot(
         ?: status?.volumeLitres?.toFloat()
     val remainingL = waterHeightCm?.let { TankCalculations.remainingCapacityLitres(cfg, it) }
         ?: if (calculatedCap != null && currentL != null) (calculatedCap - currentL).coerceAtLeast(0f) else null
-    val pumpOn = status?.relayOutputState == "ON" || status?.pumpStatus == "ON"
+    val relayOutputOn = status?.relayOutputState == "ON"
+    val pumpVerifiedOn = status?.pumpStatus == "ON"
+    val pumpOn = pumpVerifiedOn || relayOutputOn
+    val relayFlowUnverified = relayOutputOn && status?.pumpStatus == "UNKNOWN"
     val faults = status?.faultCodes.orEmpty()
     val pumpMalfunction = faults.any { it.contains("PUMP", ignoreCase = true) || it.contains("RUNTIME", ignoreCase = true) } ||
         status?.safetyState == "FAULT"
@@ -335,12 +338,14 @@ private fun buildHardwareSnapshot(
         pumpMalfunction = pumpMalfunction,
         pumpStatusText = when {
             pumpMalfunction -> "FAULT"
+            relayFlowUnverified -> "RELAY ON"
             pumpOn -> "ON"
             status == null -> "—"
             else -> "OFF"
         },
         pumpSubtitle = when {
             pumpMalfunction -> "Check pump alerts"
+            relayFlowUnverified -> "Relay driven · flow unverified"
             pumpOn -> "Active filling"
             status == null -> "Awaiting telemetry"
             else -> "Standby"

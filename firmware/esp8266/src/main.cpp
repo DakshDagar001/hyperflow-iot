@@ -10,6 +10,7 @@
 #include "device_state.h"
 #include "float_switches.h"
 #include "hardware_pins.h"
+#include "lcd_display.h"
 #include "network_manager.h"
 #include "pump_controller.h"
 #include "safety_logic.h"
@@ -20,12 +21,14 @@ namespace {
 constexpr uint32_t HEARTBEAT_STALE_MS = 20000;
 constexpr uint32_t TELEMETRY_INTERVAL_MS = 5000;
 constexpr uint32_t COMMAND_POLL_INTERVAL_MS = 5000;
+constexpr uint32_t CONFIG_SYNC_INTERVAL_MS = 60000;
 DeviceConfig config;
 DeviceState state;
 TankSensor sensor;
 FloatSwitches floats;
 PumpController pump;
 NetworkManager network;
+LcdDisplay lcd;
 HyperFlow::SerialLineAccumulator serialAccumulator;
 ESP8266WebServer provisionServer(80);
 WiFiUDP discoveryUdp;
@@ -34,10 +37,14 @@ bool pairingRoutesConfigured = false;
 bool discoveryStarted = false;
 bool backendAuthenticated = false;
 bool finishPairingRequested = false;
+bool bootPairingWindowOpened = false;
 uint32_t pairingWindowStartedAt = 0;
+#if HF_HAS_PROVISION_BUTTON
 uint32_t provisionButtonSince = 0;
 bool provisionButtonHandled = false;
-uint32_t nextTelemetryAt = 0, nextCommandPollAt = 0;
+#endif
+uint32_t nextTelemetryAt = 0, nextCommandPollAt = 0, nextConfigSyncAt = 0;
+#if HF_HAS_FLOAT_SWITCHES
 volatile bool emergencyStopSeen = false;
 
 void IRAM_ATTR floatInterrupt() {
@@ -48,6 +55,7 @@ void IRAM_ATTR floatInterrupt() {
     emergencyStopSeen = true;
   }
 }
+#endif
 
 void ensureDiscoveryUdp() {
   if (!discoveryStarted && config.provisioned && WiFi.status() == WL_CONNECTED) {
@@ -144,6 +152,7 @@ void handleDiscovery() {
 }
 
 void updateProvisioningButton(uint32_t now) {
+#if HF_HAS_PROVISION_BUTTON
   if (digitalRead(Pins::ProvisionButton) == LOW) {
     if (provisionButtonSince == 0) provisionButtonSince = now;
     if (!provisionButtonHandled && now - provisionButtonSince >= 3000) {
@@ -153,13 +162,22 @@ void updateProvisioningButton(uint32_t now) {
     provisionButtonSince = 0;
     provisionButtonHandled = false;
   }
+#else
+  (void)now;
+  // Without a physical button, open the bounded 120s local pairing window once on
+  // Wi-Fi connect until backend authentication succeeds, then close automatically.
+  if (config.provisioned && WiFi.status() == WL_CONNECTED && !backendAuthenticated &&
+      !bootPairingWindowOpened) {
+    bootPairingWindowOpened = startPairingWindow();
+  }
+#endif
 }
 
 void serviceLocalPairing(uint32_t now) {
   handleDiscovery();
   if (pairingWindowActive) {
     provisionServer.handleClient();
-    if (finishPairingRequested) {
+    if (finishPairingRequested || (HF_HAS_PROVISION_BUTTON == 0 && backendAuthenticated)) {
       provisionServer.stop();
       pairingWindowActive = false;
       finishPairingRequested = false;
@@ -240,6 +258,8 @@ void writeWifiStatusLine() {
   status["wifiDisconnectReason"] = network.wifiDisconnectReason();
   status["lastSslErrorCode"] = network.lastSslErrorCode();
   status["lastSslError"] = network.lastSslError();
+  status["lcdDetected"] = lcd.lcdPresent();
+  status["expanderDetected"] = lcd.expanderPresent();
   status["firmwareVersion"] = HF_FIRMWARE_VERSION;
   String out;
   serializeJson(status, out);
@@ -263,6 +283,14 @@ void handleProvisioningCommand(const char* line) {
   }
   if (action == "wifiStatus") {
     writeWifiStatusLine();
+    return;
+  }
+  if (action == "openPairing") {
+    const bool opened = startPairingWindow();
+    Serial.println(opened
+                       ? "{\"action\":\"openPairing\",\"accepted\":true}"
+                       : "{\"action\":\"openPairing\",\"accepted\":false,\"error\":\"Wi-Fi must be connected first\"}");
+    Serial.flush();
     return;
   }
 
@@ -363,23 +391,26 @@ void pollSerialProvisioning() {
 void updateFaults(uint32_t now) {
   state.faults &= FaultMaxRuntime; // Runtime cutoff remains latched until service/reset.
   if (!config.provisioned) state.faults |= FaultUnprovisioned;
-  if (!config.floatPolarityVerified) state.faults |= FaultFloatConfig;
+  if (!HF_HAS_FLOAT_SWITCHES || !config.floatPolarityVerified) state.faults |= FaultFloatConfig;
   if (!config.relayPolarityVerified) state.faults |= FaultRelayConfig;
-  if (state.overflow != FloatState::Normal) state.faults |= FaultOverflow;
-  if (state.sourceLow != FloatState::Normal) state.faults |= FaultSourceLow;
+  if (state.overflow == FloatState::Tripped || state.overflow == FloatState::Fault) state.faults |= FaultOverflow;
+  if (state.sourceLow == FloatState::Tripped || state.sourceLow == FloatState::Fault) state.faults |= FaultSourceLow;
   if (state.sensor != SensorState::Ok) state.faults |= FaultUltrasonic;
-  if (state.readingAtMs == 0 || now - state.readingAtMs > HEARTBEAT_STALE_MS) state.faults |= FaultStaleReading;
+  const bool staleAfterWarmup =
+      (state.readingAtMs == 0) ? (now > HEARTBEAT_STALE_MS)
+                               : (static_cast<uint32_t>(now - state.readingAtMs) > HEARTBEAT_STALE_MS);
+  if (staleAfterWarmup) state.faults |= FaultStaleReading;
   if (!network.timeSynced()) state.faults |= FaultNotTimeSynced;
 }
 
 bool safetyOk(uint32_t now) {
   HyperFlow::SafetyInputs input{
       config.provisioned,
-      config.floatPolarityVerified,
+      HF_HAS_FLOAT_SWITCHES && config.floatPolarityVerified,
       floats.overflowNormal(),
       floats.sourceAvailable(),
       state.sensor == SensorState::Ok,
-      state.readingAtMs != 0 && now - state.readingAtMs <= HEARTBEAT_STALE_MS,
+      state.readingAtMs != 0 && static_cast<uint32_t>(now - state.readingAtMs) <= HEARTBEAT_STALE_MS,
       (state.faults & FaultMaxRuntime) != 0,
       config.relayPolarityVerified,
   };
@@ -393,6 +424,9 @@ void loopOnce() {
   serviceLocalPairing(now);
   if (!config.provisioned) {
     pump.forceOff(now, state);
+    lcd.update(now, config, state, HyperFlow::WifiConnectionState::WifiNotConfigured, false);
+    const bool blinkOn = ((now / 500UL) % 2UL) == 0UL;
+    digitalWrite(Pins::BlueLed, (BLUE_LED_ACTIVE_LOW ? !blinkOn : blinkOn) ? HIGH : LOW);
     pollSerialProvisioning();
     yield();
     return;
@@ -402,11 +436,15 @@ void loopOnce() {
   serviceLocalPairing(millis());
   sensor.update(now, config, state);
   floats.update(now, config, state);
+#if HF_HAS_FLOAT_SWITCHES
   if (emergencyStopSeen) {
     emergencyStopSeen = false;
     pump.forceOff(now, state);
   }
-  if (state.readingAtMs == 0 || now - state.readingAtMs > HEARTBEAT_STALE_MS) state.sensor = SensorState::Fault;
+#endif
+  if (state.readingAtMs != 0 && static_cast<uint32_t>(now - state.readingAtMs) > HEARTBEAT_STALE_MS) {
+    state.sensor = SensorState::Fault;
+  }
   updateFaults(now);
   state.safetyReady = safetyOk(now);
   if (!state.safetyReady) pump.forceOff(now, state);
@@ -425,21 +463,27 @@ void loopOnce() {
   serviceLocalPairing(millis());
   // Do not run two synchronous TLS requests in one pass. Each may take 8 s, starving USB serial
   // command handling and delaying the first telemetry heartbeat on a cold Render wake-up.
-  // Also skip command polling while a local wireless pairing window is waiting on a claim or
-  // after backend auth rejection so local HTTP/UDP remains responsive.
+  // Also skip command/config polling while waiting on a wireless claim or after backend auth rejection.
   if (!madeCloudRequest && Serial.available() == 0 && !(pairingWindowActive && !backendAuthenticated) &&
-      !network.backendAuthRejected() && static_cast<int32_t>(now - nextCommandPollAt) >= 0 &&
-      network.connected() && network.timeSynced()) {
-    JsonDocument response;
-    if (network.pollCommand(config, response)) processCloudCommand(response, config, state, pump, network, state.safetyReady);
-    nextCommandPollAt = millis() + COMMAND_POLL_INTERVAL_MS;
-    serviceLocalPairing(millis());
+      !network.backendAuthRejected() && network.connected() && network.timeSynced()) {
+    if (static_cast<int32_t>(now - nextCommandPollAt) >= 0) {
+      JsonDocument response;
+      if (network.pollCommand(config, response)) processCloudCommand(response, config, state, pump, network, state.safetyReady);
+      nextCommandPollAt = millis() + COMMAND_POLL_INTERVAL_MS;
+      madeCloudRequest = true;
+      serviceLocalPairing(millis());
+    } else if (static_cast<int32_t>(now - nextConfigSyncAt) >= 0) {
+      network.syncConfig(config, state);
+      nextConfigSyncAt = millis() + CONFIG_SYNC_INTERVAL_MS;
+      madeCloudRequest = true;
+      serviceLocalPairing(millis());
+    }
   }
-  // D0 is an optional active-low status LED: steady on means associated, blinking means waiting
-  // for Wi-Fi. This distinguishes a boot flash from a successful network connection.
+  // D0 is an active-low status LED: steady on means associated, blinking means waiting for Wi-Fi.
   const bool wifiConnected = network.connected();
   const bool wifiStatusLedOn = wifiConnected || ((now / 500UL) % 2UL == 0UL);
-  digitalWrite(Pins::BlueLed, wifiStatusLedOn ? LOW : HIGH);
+  digitalWrite(Pins::BlueLed, (BLUE_LED_ACTIVE_LOW ? !wifiStatusLedOn : wifiStatusLedOn) ? HIGH : LOW);
+  lcd.update(now, config, state, network.wifiState(), backendAuthenticated);
   pollSerialProvisioning();
   yield();
 }
@@ -454,8 +498,11 @@ void setup() {
   // Pump and relay remain strictly OFF during Wi-Fi testing and unverified setups.
   pinMode(Pins::PumpRelay, INPUT);
   pinMode(Pins::BlueLed, OUTPUT);
+#if HF_HAS_PROVISION_BUTTON
   pinMode(Pins::ProvisionButton, INPUT_PULLUP);
-  digitalWrite(Pins::BlueLed, HIGH);
+#endif
+  digitalWrite(Pins::BlueLed, BLUE_LED_ACTIVE_LOW ? HIGH : LOW);
+  lcd.begin();
   sensor.begin();
   const bool loaded = loadDeviceConfig(config);
   pump.begin(config, state);
@@ -465,10 +512,12 @@ void setup() {
     Serial.println("HyperFlow 1.0.0: unprovisioned (WIFI_NOT_CONFIGURED); pump output OFF");
   } else {
     floats.begin(config);
+#if HF_HAS_FLOAT_SWITCHES
     if (config.relayPolarityVerified) {
       attachInterrupt(digitalPinToInterrupt(Pins::OverflowFloat), floatInterrupt, CHANGE);
       attachInterrupt(digitalPinToInterrupt(Pins::SourceLowFloat), floatInterrupt, CHANGE);
     }
+#endif
     network.begin(config);
     discoveryStarted = discoveryUdp.begin(45834);
     Serial.println("HyperFlow 1.0.0: provision loaded; pump output OFF until local safety checks pass");

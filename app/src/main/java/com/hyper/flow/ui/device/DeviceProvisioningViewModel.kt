@@ -21,6 +21,7 @@ import com.hyper.flow.device.HyperFlowDebugLog
 import com.hyper.flow.device.ProvisioningInput
 import com.hyper.flow.device.ProvisioningStep
 import com.hyper.flow.device.SetupMode
+import com.hyper.flow.device.TankCalculations
 import com.hyper.flow.device.TankConfig
 import com.hyper.flow.device.UsbActionMode
 import com.hyper.flow.device.UsbSerialInfo
@@ -730,6 +731,8 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
                 HyperFlowDebugLog.add("Cloud", "Device registration completed; credential prepared for USB transfer")
                 _uiState.update { it.copy(registeredDeviceId = device.id) }
 
+                val computedCapacity = tankConfig.capacityLitres?.toDouble()
+                    ?: TankCalculations.capacityLitres(tankConfig)?.toDouble()
                 val input = ProvisioningInput(
                     ssid = ssid,
                     password = password,
@@ -740,7 +743,7 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
                     emptyCm = calibration.emptyCm,
                     fullCm = calibration.fullCm,
                     heightCm = calibration.heightCm,
-                    capacityLitres = tankConfig.capacityLitres?.toDouble(),
+                    capacityLitres = computedCapacity,
                     pumpOnPct = tankConfig.pumpOnPct.coerceIn(5, 90),
                     pumpOffPct = tankConfig.pumpOffPct.coerceIn(10, 99),
                     maxRuntimeSeconds = tankConfig.maxRuntimeSec.coerceIn(60, 86400),
@@ -766,6 +769,17 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
 
                 if (ack.isBlank()) {
                     error("Controller did not confirm provisioning.")
+                }
+
+                // Keep local TankConfig aligned with the ultrasonic calibration flashed to ESP8266.
+                val updatedLocalConfig = tankConfig.copy(
+                    calibrationEmptyCm = calibration.emptyCm.toFloat(),
+                    calibrationFullCm = calibration.fullCm.toFloat(),
+                    heightCm = calibration.heightCm.toFloat(),
+                )
+                if (updatedLocalConfig != tankConfig) {
+                    runCatching { settingsRepo.save(updatedLocalConfig) }
+                    calibrationEditedByUser = false
                 }
 
                 activeUsbDeviceId = null
@@ -837,7 +851,7 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
 
         if (!esp.pairingReady) {
             _uiState.update {
-                it.copy(errorMessage = "Controller ${esp.chipId} found. Hold its pairing button for 3 seconds, then scan again.")
+                it.copy(errorMessage = "Controller ${esp.chipId} found, but its wireless claim window is closed. Power-cycle/re-open Wi-Fi pairing or configure via USB, then scan again.")
             }
             return
         }

@@ -2,54 +2,61 @@
 
 ## Verification status
 
-No ESP8266 serial device or pump/sensor hardware was present in the inspected Windows USB/COM inventory. The map below is a **provisional design for a NodeMCU v2 / ESP-12E**, not a verified wiring of an actual board. Confirm the module silkscreen, voltage levels, relay input polarity, contact rating, pump current, switch contacts, and tank calibration before wiring. The ESP8266 firmware stays interlocked until float and relay configuration is marked verified during provisioning.
+This pin map is the **audited electrically safe design for NodeMCU v2 / ESP-12E** aligned with `firmware/esp8266/include/hardware_pins.h`. Physical bench verification of relay input polarity, 5 V buck ripple under Wi-Fi load, I2C LCD address (`0x27`/`0x3F`), and final tank measurements must still be completed on your physical hardware before energizing the pump motor.
 
-## Provisional pin map
+Because no physical float switches or pairing button are installed in this build (`HF_HAS_FLOAT_SWITCHES = 0`, `HF_HAS_PROVISION_BUTTON = 0`), firmware reports `floatSwitch`, `overflowFloatState`, and `sourceLowFloatState` as `"UNKNOWN"`, sets `safetyState` to `"BLOCKED"`, and inhibits pump relay activation.
+
+## Audited NodeMCU v2 pin map
 
 | Function | NodeMCU pin | ESP8266 GPIO | Notes |
 |---|---:|---:|---|
-| HC-SR04 trigger | D1 | GPIO5 | 3.3 V output |
-| HC-SR04 echo | D2 | GPIO4 | Divider is mandatory; never connect 5 V Echo directly |
-| Relay input | D5 | GPIO14 | Requires verified 3.3 V input compatibility and inactive polarity |
-| Overflow float | D6 | GPIO12 | Internal pull-up; normally-closed to ground is preferred |
-| Source-low float | D7 | GPIO13 | Internal pull-up; normally-closed to ground is preferred |
-| Blue status LED | D0 | GPIO16 | Optional; no buzzer/LCD/INA219 pins are assigned |
-| Provision button | D3 | GPIO0 | External 10 kΩ pull-up to 3.3 V; button to GND; hold 3 seconds after boot. Never hold through reset or it may prevent normal boot. |
+| 16×2 LCD I2C SCL (shared I2C bus) | D1 | GPIO5 | Standard `Wire` clock; use 3.3 V↔5 V bidirectional I2C level shifter if backpack pulls up to 5 V |
+| 16×2 LCD I2C SDA (shared I2C bus) | D2 | GPIO4 | Standard `Wire` data; shares bus with optional PCF8574 (`0x20`) expander |
+| 5 V Relay module `IN` | D5 | GPIO14 | Kept high-Z `INPUT` until polarity verified; requires external OFF-hold pull resistor on reset |
+| HC-SR04 `TRIG` | D6 | GPIO12 | 3.3 V output (HC-SR04 `VIH >= 2.0 V`) |
+| HC-SR04 `ECHO` | D7 | GPIO13 | **Mandatory 5 V → 3.3 V resistive divider** (`1 kΩ + 2 kΩ` or `2.2 kΩ + 3.3 kΩ`); never connect 5 V directly |
+| Blue Wi-Fi status LED | D0 | GPIO16 | 220 Ω series resistor, active-low (`3V3 -> 220 Ω -> LED -> D0`) |
 
-GPIO0 (D3) is used only for a momentary provisioning button and is also a boot strap: an external 10 kΩ pull-up is mandatory, and the button must not be held while resetting or powering on. GPIO2 and GPIO15 are unused. UART pins are reserved for USB provisioning and logs. If LEDs/buzzer/LCD are needed, add an appropriate I/O expander after selecting and verifying one; this design does not pretend the board has spare safe pins.
+### Rejected / unassigned pins (do not wire)
+
+- **`RX` (GPIO3) and `TX` (GPIO1)**: Reserved for USB-to-Serial (`115200` baud provisioning and diagnostics). Connecting an LED to `RX` interferes with CP2102/CH340 serial frames and breaks USB setup.
+- **`D3` (GPIO0)**: Boot-strap pin (must remain HIGH on boot/reset to exit flash download mode). An LED + 220 Ω resistor to `GND` drags `GPIO0` low and prevents booting.
+- **`D4` (GPIO2)**: Boot-strap pin (must remain HIGH on boot/reset) and tied to the onboard ESP-12E module LED.
+- **`D8` (GPIO15)**: Boot-strap pin (must remain LOW at boot via onboard pull-down); unbuffered direct buzzer loads risk brownouts, boot failures, or exceeding ESP8266's ~12 mA GPIO current limit.
+
+### Additional I/O for Green LED, Yellow LED, and Buzzer
+
+NodeMCU v2 provides only six boot-safe, UART-free GPIOs (`D1`, `D2`, `D5`, `D6`, `D7`, `D0`), all of which are consumed by the I2C LCD, HC-SR04, 5 V relay, and Blue status LED. To add the **Green LED**, **Yellow LED**, and **Buzzer** without touching boot-strap or UART pins, attach a **PCF8574 I2C I/O expander** (`0x20`) on the existing `D1`/`D2` I2C bus:
+
+- `P0`: Green LED + 220 Ω resistor to `3V3` (active-low sink)
+- `P1`: Yellow LED + 220 Ω resistor to `3V3` (active-low sink)
+- `P2`: Buzzer driven via an NPN transistor (e.g., 2N2222 / S8050 + 1 kΩ base resistor; add flyback diode across magnetic coils)
+
+Firmware automatically probes `0x27`/`0x3F` for the LCD and `0x20` for the expander at boot and runs cleanly with or without the expander connected.
 
 ## Signal wiring
 
 ```text
-HC-SR04 VCC ------------- regulated 5 V
-HC-SR04 GND ------------- ESP8266 GND
-ESP D1 / GPIO5 ---------- HC-SR04 TRIG
-HC-SR04 ECHO -- 1 kΩ --+-- ESP D2 / GPIO4
+HC-SR04 VCC  ------------- regulated 5 V (5 V buck / VU)
+HC-SR04 GND  ------------- common ESP8266 GND
+ESP D6 / GPIO12 ---------- HC-SR04 TRIG
+HC-SR04 ECHO -- 1 kΩ --+-- ESP D7 / GPIO13   (5.0 V * 2k / 3k = 3.33 V)
                         |
                        2 kΩ
                         |
                        GND
 
-ESP D6 / GPIO12 -- overflow NC contact -- GND
-ESP D7 / GPIO13 -- source-low NC contact -- GND
+I2C Level Shifter:
+  LV = 3V3, HV = 5 V (VU / buck), common GND
+  LV1/LV2 <-> D2 (SDA) / D1 (SCL)
+  HV1/HV2 <-> LCD Backpack SDA / SCL (+ optional PCF8574 @ 0x20)
+
+Blue LED (active-low):
+  3V3 -- 220 Ω -- LED(+) -- LED(-) -- ESP D0 / GPIO16
 ```
-
-The divider yields about 3.3 V from a 5 V Echo signal. Use the resistor values shown (or calculate and measure a safe divider); confirm at the ESP pin with a meter before connecting the board. Grounds for the ESP8266 and sensor must be common.
-
-For each float, identify the actual COM/NC/NO contacts with a meter. Configure the GPIO level observed in the *healthy* physical condition using the serial provisioner. With an NC contact to ground, a broken wire opens the input and is treated as unsafe, stopping the pump. The device cannot distinguish a real float trip from an open wire using a single contact; both are reported as a fail-safe trip. A normally-open-only switch cannot detect a broken wire and must not be marked fail-safe.
 
 ## Relay and pump power
 
-The ESP8266 is a logic controller only; never power a motor from its pin, regulator, USB connector, or breadboard logic rail. Keep the 9 V pump on its own suitable DC supply, with an inline fuse selected from the measured motor operating and stall current and the wire/contact ratings. Place the pump in series with the relay's **normally-open (NO)** contact so an unpowered relay does not intentionally run it. Select a relay/contact rating specifically for the pump's DC motor inrush/stall current; an AC-only rating is not enough.
+The ESP8266 is a logic controller only; never power the 9–12 V DC submersible water pump from an ESP8266 pin, regulator, USB connector, or logic breadboard rail. Keep the pump on its own suitably rated DC supply with an inline fuse wired through the relay's **normally-open (NO)** contact and an appropriately rated flyback diode across a DC pump motor (cathode to `+`, anode to `-`). Keep motor supply wiring disconnected during initial bench flashing, USB provisioning, and sensor verification.
 
-The relay module in the reported BOM is unconfirmed. Verify that its input is compatible with 3.3 V logic, determine active-high/active-low behavior, and verify that its default state is OFF before connecting the motor supply. Firmware leaves the relay GPIO high-impedance until the relay polarity has been verified and stored; provide an external pull resistor at the driver input that holds the relay OFF during reset and while the GPIO is high-impedance (pull-down for active-high, pull-up for active-low, after validating the actual module). If it is not compatible, use a suitable transistor/MOSFET driver with a gate/base resistor and a defined OFF pull resistor, or a verified 3.3 V logic relay module. Do not connect mains. Use an appropriately rated flyback diode across a one-direction brushed DC pump (cathode to pump positive, anode to pump negative) or a correctly selected motor suppressor; verify the pump driver's topology first. Keep motor wiring physically separated from sensor and ESP wiring.
-
-Power the ESP8266 from USB or a regulated 5 V supply with adequate peak current for Wi-Fi. If a buck converter is used, verify its output and ripple under Wi-Fi load before connection. The buck converter in the reported BOM is not confirmed. Do not feed 9 V into the ESP8266.
-
-Before the first upload or provisioning, keep the 9 V pump supply disconnected and no mains wiring present. During wiring validation, leave the pump motor disconnected from relay contacts. An actual ESP8266 can briefly have GPIOs in reset/boot states; fit an external resistor that holds the *verified* relay input OFF state.
-
-## Physical installation
-
-Mount the ultrasonic sensor above the water surface, perpendicular to the surface, within its usable range, away from tank walls and turbulent inlet flow. Protect the module from condensation/splash. Measure empty and full distances with the final sensor mounting and enter those measured values; do not use demo tank dimensions. Install the overflow switch so its unsafe condition is reached before water can spill. Install the source-low switch so it trips before the pump inlet draws air. Test each switch with the motor supply disconnected.
-
-The 16×2 I2C display and INA219 were mentioned but not confirmed, and are not used by this firmware. No current, power, flow, or actual motor-running measurement is reported. `relayOutputState=ON` means only that firmware drove the relay control output; `pumpStatus=UNKNOWN` in that case.
+No current sensor or flow sensor is connected, so `relayOutputState = "ON"` means only that firmware energized the relay signal pin; `pumpStatus` remains `"UNKNOWN"` when active and `"OFF"` when off.

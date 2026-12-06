@@ -24,6 +24,7 @@ class NetworkManager {
   uint16_t wifiDisconnectReason() const { return lastWifiDisconnectReason_; }
   const char* telemetryStateCode() const { return telemetryStateCode_; }
   bool submitTelemetry(const DeviceConfig& config, DeviceState& state);
+  bool syncConfig(DeviceConfig& config, DeviceState& state);
   bool pollCommand(const DeviceConfig& config, JsonDocument& command);
   bool acknowledge(const DeviceConfig& config, const String& id, const char* status, const char* result);
 

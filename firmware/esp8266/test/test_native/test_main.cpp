@@ -153,6 +153,25 @@ void test_serial_line_accumulator_handles_partial_reads_and_overflow() {
   TEST_ASSERT_EQUAL_STRING("ok", out);
 }
 
+void test_absent_float_switches_report_unknown_and_safety_blocks_pump() {
+  TEST_ASSERT_EQUAL_STRING("UNKNOWN", HyperFlow::floatStateCode(HyperFlow::FloatReportState::Unknown));
+  TEST_ASSERT_EQUAL_STRING("NORMAL", HyperFlow::floatStateCode(HyperFlow::FloatReportState::Normal));
+  TEST_ASSERT_EQUAL_STRING("TRIPPED", HyperFlow::floatStateCode(HyperFlow::FloatReportState::Tripped));
+  TEST_ASSERT_EQUAL_STRING("FAULT", HyperFlow::floatStateCode(HyperFlow::FloatReportState::Fault));
+  TEST_ASSERT_EQUAL_STRING(
+      "UNKNOWN",
+      HyperFlow::aggregateFloatStateCode(HyperFlow::FloatReportState::Unknown, HyperFlow::FloatReportState::Unknown));
+  TEST_ASSERT_EQUAL_STRING(
+      "TRIPPED",
+      HyperFlow::aggregateFloatStateCode(HyperFlow::FloatReportState::Unknown, HyperFlow::FloatReportState::Tripped));
+  TEST_ASSERT_EQUAL_STRING(
+      "FAULT",
+      HyperFlow::aggregateFloatStateCode(HyperFlow::FloatReportState::Tripped, HyperFlow::FloatReportState::Fault));
+  TEST_ASSERT_EQUAL_STRING(
+      "NORMAL",
+      HyperFlow::aggregateFloatStateCode(HyperFlow::FloatReportState::Normal, HyperFlow::FloatReportState::Normal));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_empty_and_full_calibration);
@@ -167,5 +186,6 @@ int main() {
   RUN_TEST(test_wifi_retry_backoff_is_bounded);
   RUN_TEST(test_wifi_disconnect_reasons_distinguish_auth_from_missing_network);
   RUN_TEST(test_serial_line_accumulator_handles_partial_reads_and_overflow);
+  RUN_TEST(test_absent_float_switches_report_unknown_and_safety_blocks_pump);
   return UNITY_END();
 }

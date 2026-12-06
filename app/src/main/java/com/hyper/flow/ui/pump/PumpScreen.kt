@@ -174,6 +174,8 @@ fun PumpScreen(
     } else {
         hardwareStatus?.relayOutputState == "ON" || hardwareStatus?.pumpStatus == "ON"
     }
+    val relayFlowUnverified = !isDemo && hardwareStatus?.relayOutputState == "ON" && hardwareStatus?.pumpStatus == "UNKNOWN"
+    val safetyBlocked = !isDemo && hardwareStatus?.safetyState == "BLOCKED"
     val currentMode = if (isDemo) {
         demoState.mode
     } else {
@@ -365,7 +367,9 @@ fun PumpScreen(
                         ) {
                             HfStatusBadge(
                                 text = when {
+                                    safetyBlocked -> "SAFETY LOCKED"
                                     hasMalfunction -> "FAULT / LOCKED"
+                                    relayFlowUnverified -> "RELAY ON"
                                     pumpRunning -> "RUNNING"
                                     !isConnected -> "OFFLINE"
                                     else -> "STANDBY"
@@ -375,13 +379,19 @@ fun PumpScreen(
                             )
                         }
                         Text(
-                            text = if (pumpRunning) "Pump is Active" else "Pump is Off",
+                            text = when {
+                                relayFlowUnverified -> "Relay Output Active"
+                                pumpRunning -> "Pump is Active"
+                                else -> "Pump is Off"
+                            },
                             color = colors.textPrimary,
                             style = MaterialTheme.typography.titleLarge,
                         )
                         Text(
                             text = when {
                                 isDemo && pumpRunning -> "Active ${formatRuntime(demoState.runSeconds)} · Limit ${demoState.maxRuntimeSec / 60} min"
+                                relayFlowUnverified -> "Relay active · motor flow unverified (no current/flow sensor)"
+                                safetyBlocked -> "Safety interlock active — verify float & relay setup before pumping"
                                 !isConnected -> "Controller unreachable · local safety remains active"
                                 currentMode == PumpMode.AUTO -> "Auto mode · ON ≤ ${config.pumpOnPct}% · OFF ≥ ${config.pumpOffPct}%"
                                 else -> "Manual mode · Mobile & physical switch active"

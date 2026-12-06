@@ -79,6 +79,23 @@ bool wifiDisconnectIndicatesMissingNetwork(uint16_t reason) {
   return reason == WIFI_REASON_NO_AP_FOUND;
 }
 
+const char* floatStateCode(FloatReportState state) {
+  switch (state) {
+    case FloatReportState::Normal: return "NORMAL";
+    case FloatReportState::Tripped: return "TRIPPED";
+    case FloatReportState::Fault: return "FAULT";
+    case FloatReportState::Unknown:
+    default: return "UNKNOWN";
+  }
+}
+
+const char* aggregateFloatStateCode(FloatReportState overflow, FloatReportState sourceLow) {
+  if (overflow == FloatReportState::Fault || sourceLow == FloatReportState::Fault) return "FAULT";
+  if (overflow == FloatReportState::Tripped || sourceLow == FloatReportState::Tripped) return "TRIPPED";
+  if (overflow == FloatReportState::Unknown || sourceLow == FloatReportState::Unknown) return "UNKNOWN";
+  return "NORMAL";
+}
+
 void SerialLineAccumulator::reset() {
   len_ = 0;
   overflowed_ = false;

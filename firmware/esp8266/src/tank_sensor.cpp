@@ -21,7 +21,8 @@ float TankSensor::readDistanceCm() {
 }
 
 void TankSensor::update(uint32_t now, const DeviceConfig& config, DeviceState& state) {
-  if (now - lastSampleMs_ < 2500) return;
+  const uint32_t intervalMs = (count_ < 5) ? 1000UL : 2500UL;
+  if (static_cast<uint32_t>(now - lastSampleMs_) < intervalMs) return;
   lastSampleMs_ = now;
   const float sample = readDistanceCm();
   if (!HyperFlow::sensorValueValid(sample, config.emptyDistanceCm, config.fullDistanceCm)) {

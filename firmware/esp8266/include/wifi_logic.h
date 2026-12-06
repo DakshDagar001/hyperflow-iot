@@ -52,6 +52,16 @@ uint32_t nextWifiRetryDelayMs(uint32_t currentDelayMs, WifiConnectionState state
 bool wifiDisconnectIndicatesAuthenticationFailure(uint16_t reason);
 bool wifiDisconnectIndicatesMissingNetwork(uint16_t reason);
 
+enum class FloatReportState : uint8_t {
+  Unknown = 0,
+  Normal = 1,
+  Tripped = 2,
+  Fault = 3,
+};
+
+const char* floatStateCode(FloatReportState state);
+const char* aggregateFloatStateCode(FloatReportState overflow, FloatReportState sourceLow);
+
 enum class LineFeedResult : uint8_t {
   Incomplete = 0,
   Complete = 1,

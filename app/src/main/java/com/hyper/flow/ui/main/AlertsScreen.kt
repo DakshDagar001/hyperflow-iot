@@ -648,13 +648,19 @@ private fun formatHardwareCategory(category: String): String = when (category) {
 }
 
 private fun formatFaultTitle(code: String): String = when {
-    code.contains("SENSOR", ignoreCase = true) -> "Ultrasonic sensor error"
+    code.contains("ULTRASONIC", ignoreCase = true) || code.contains("SENSOR", ignoreCase = true) || code.contains("STALE", ignoreCase = true) -> "Ultrasonic sensor error"
+    code.contains("FLOAT_POLARITY", ignoreCase = true) -> "Float switches not verified"
+    code.contains("RELAY_CONFIG", ignoreCase = true) -> "Relay polarity unverified"
+    code.contains("TIME_NOT_SYNCED", ignoreCase = true) -> "Controller clock syncing (NTP)"
     code.contains("RUNTIME", ignoreCase = true) || code.contains("PUMP", ignoreCase = true) -> "Pump malfunction / timeout"
     else -> "Controller safety alert ($code)"
 }
 
 private fun formatFaultDetail(code: String): String = when {
-    code.contains("SENSOR", ignoreCase = true) -> "The ultrasonic sensor reported an invalid reading. Pump start is locked for safety."
+    code.contains("ULTRASONIC", ignoreCase = true) || code.contains("SENSOR", ignoreCase = true) || code.contains("STALE", ignoreCase = true) -> "The ultrasonic sensor reported an invalid or stale reading. Check TRIG/ECHO wiring and 5V ECHO divider."
+    code.contains("FLOAT_POLARITY", ignoreCase = true) -> "Float switches are absent or unverified, so float state is UNKNOWN and pump automation remains blocked."
+    code.contains("RELAY_CONFIG", ignoreCase = true) -> "Relay output polarity is unverified, so pump GPIO stays high-impedance for safety."
+    code.contains("TIME_NOT_SYNCED", ignoreCase = true) -> "Controller is waiting for NTP time sync before sending HTTPS telemetry."
     code.contains("RUNTIME", ignoreCase = true) -> "Pump exceeded its continuous runtime limit and shut down automatically."
     else -> "Inspect your HyperFlow controller and verify normal water-level readings."
 }

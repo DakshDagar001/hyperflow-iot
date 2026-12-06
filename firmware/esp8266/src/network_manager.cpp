@@ -172,6 +172,18 @@ void NetworkManager::updateWifi(uint32_t now, const DeviceConfig& config) {
   }
 }
 
+namespace {
+HyperFlow::FloatReportState toReportState(FloatState s) {
+  switch (s) {
+    case FloatState::Normal: return HyperFlow::FloatReportState::Normal;
+    case FloatState::Tripped: return HyperFlow::FloatReportState::Tripped;
+    case FloatState::Fault: return HyperFlow::FloatReportState::Fault;
+    case FloatState::Unknown:
+    default: return HyperFlow::FloatReportState::Unknown;
+  }
+}
+}  // namespace
+
 bool NetworkManager::submitTelemetry(const DeviceConfig& config, DeviceState& s) {
   ++telemetryChecks_;
   if (!connected()) {
@@ -200,9 +212,11 @@ bool NetworkManager::submitTelemetry(const DeviceConfig& config, DeviceState& s)
   doc["relayOutputState"] = s.relayOn ? "ON" : "OFF";
   doc["pumpRequestedState"] = s.requestedOn ? "ON" : "OFF";
   doc["mode"] = s.mode == PumpMode::Auto ? "AUTO" : "MANUAL";
-  doc["floatSwitch"] = (s.overflow == FloatState::Normal && s.sourceLow == FloatState::Normal) ? "NORMAL" : "TRIPPED";
-  doc["overflowFloatState"] = s.overflow == FloatState::Normal ? "NORMAL" : "TRIPPED";
-  doc["sourceLowFloatState"] = s.sourceLow == FloatState::Normal ? "NORMAL" : "TRIPPED";
+  const HyperFlow::FloatReportState overflowReport = toReportState(s.overflow);
+  const HyperFlow::FloatReportState sourceReport = toReportState(s.sourceLow);
+  doc["floatSwitch"] = HyperFlow::aggregateFloatStateCode(overflowReport, sourceReport);
+  doc["overflowFloatState"] = HyperFlow::floatStateCode(overflowReport);
+  doc["sourceLowFloatState"] = HyperFlow::floatStateCode(sourceReport);
   doc["safetyState"] = s.safetyReady ? "READY" : "BLOCKED";
   doc["ultrasonicStatus"] = s.sensor == SensorState::Ok ? "OK" : s.sensor == SensorState::Missing ? "MISSING" : "FAULT";
   doc["uptimeSeconds"] = millis() / 1000;
@@ -233,6 +247,10 @@ bool NetworkManager::submitTelemetry(const DeviceConfig& config, DeviceState& s)
     else if (s.faults & FaultSourceLow) { eventCategory = "SOURCE_TANK_EMPTY"; eventMessage = "Source-low input is unsafe; pump relay forced off."; }
     else if (s.faults & FaultMaxRuntime) { eventCategory = "PUMP_RUNTIME_EXCEEDED"; eventMessage = "Maximum run time reached; pump relay forced off and latched."; }
     else if (s.faults & (FaultUltrasonic | FaultStaleReading)) { eventCategory = "SENSOR_FAILURE"; eventMessage = "Level sensor is missing, invalid, or stale; pump relay forced off."; }
+    else if (s.faults & (FaultFloatConfig | FaultRelayConfig)) {
+      eventCategory = "SAFETY_EVENT";
+      eventMessage = "Float switches not installed/verified or relay polarity unverified; pump remains interlocked.";
+    }
     else { eventCategory = "SAFETY_EVENT"; eventMessage = s.faults == 0 ? "Device safety faults cleared after local checks." : "Device safety state changed; pump remains locally interlocked."; }
   } else if (relayChanged) {
     eventCategory = s.relayOn ? "PUMP_STARTED" : "PUMP_STOPPED";
@@ -281,6 +299,42 @@ bool NetworkManager::submitTelemetry(const DeviceConfig& config, DeviceState& s)
     relayReportInitialized_ = true;
   }
   return accepted;
+}
+
+bool NetworkManager::syncConfig(DeviceConfig& config, DeviceState& state) {
+  String response;
+  const int code = runHttpsRequest(
+      config, String(API_ROOT) + "/v1/device/config", nullptr, &response, lastSslErrorCode_, lastSslError_, sizeof(lastSslError_));
+  lastHttpStatus_ = code;
+  if (code == 401 || code == 403) {
+    backendAuthRejected_ = true;
+    wifiState_ = HyperFlow::WifiConnectionState::AuthFailed;
+    return false;
+  }
+  JsonDocument doc;
+  if (code != 200 || deserializeJson(doc, response) != DeserializationError::Ok) return false;
+  backendAuthRejected_ = false;
+  JsonObject cfg = doc["configuration"].as<JsonObject>();
+  if (cfg.isNull()) return false;
+
+  const int on = cfg["pumpOnPct"] | -1;
+  const int off = cfg["pumpOffPct"] | -1;
+  const uint32_t maxRun = cfg["maxRuntimeSeconds"] | 0UL;
+  const String mode = cfg["mode"] | "";
+  if (mode == "AUTO") state.mode = PumpMode::Auto;
+  else if (mode == "MANUAL") state.mode = PumpMode::Manual;
+
+  if (on >= 1 && on < off && off <= 99 && maxRun >= 60 && maxRun <= 86400) {
+    const bool changed =
+        (on != config.pumpOnPct) || (off != config.pumpOffPct) || (maxRun != config.maxRuntimeSeconds);
+    if (changed) {
+      config.pumpOnPct = static_cast<uint8_t>(on);
+      config.pumpOffPct = static_cast<uint8_t>(off);
+      config.maxRuntimeSeconds = maxRun;
+      saveDeviceConfig(config);
+    }
+  }
+  return true;
 }
 
 bool NetworkManager::pollCommand(const DeviceConfig& config, JsonDocument& command) {
