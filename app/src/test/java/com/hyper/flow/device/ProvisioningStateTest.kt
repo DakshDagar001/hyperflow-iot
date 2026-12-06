@@ -27,6 +27,15 @@ class ProvisioningStateTest {
         assertFalse(isRecentHeartbeat(now + 1L, now))
     }
 
+    @Test fun backendStatusHeartbeatRequiresFreshHardwareTelemetry() {
+        val now = 100_000L
+        assertTrue(isFreshHardwareHeartbeat("HARDWARE", now - 2_000L, now - 3_000L, now))
+        assertFalse(isFreshHardwareHeartbeat("SIMULATED", now - 2_000L, now - 3_000L, now))
+        assertFalse(isFreshHardwareHeartbeat("HARDWARE", now - 20_001L, now - 30_000L, now))
+        assertFalse(isFreshHardwareHeartbeat("HARDWARE", now - 5_000L, now, now))
+        assertFalse(isFreshHardwareHeartbeat(null, null, now, now))
+    }
+
     @Test fun wirelessStagesComeOnlyFromRecognizedFirmwareEvents() {
         assertEquals("Setup network available", DeviceProvisioningStage.fromFirmware("SETUP_NETWORK_AVAILABLE").label)
         assertEquals("Authenticating with backend", DeviceProvisioningStage.fromFirmware("AUTHENTICATING_WITH_BACKEND").label)
@@ -57,6 +66,15 @@ class ProvisioningStateTest {
         } catch (expected: IllegalStateException) {
             assertTrue(expected.message!!.contains("Wi-Fi update rejected"))
         }
+    }
+
+    @Test fun usbWifiDiagnosticsExplainRawDisconnectAndSafeFirmwareLineKinds() {
+        assertEquals("disconnected / not associated", wifiRawStatusLabel(7))
+        assertEquals("wrong password", wifiRawStatusLabel(6))
+        assertEquals("access point not found", wifiDisconnectReasonLabel(201))
+        assertEquals("authentication/handshake rejected", wifiDisconnectReasonLabel(202))
+        assertEquals("wifi_update_ack", classifyWifiUpdateSerialLine("Wi-Fi updated. Device: HyperFlow-123456. Restarting controller."))
+        assertEquals("wifi_state_change", classifyWifiUpdateSerialLine("HyperFlow Wi-Fi: state=CONNECTING ssid=private-name"))
     }
 
     @Test fun wifiCredentialValidationMatchesEsp8266FirmwareRules() {
@@ -293,6 +311,81 @@ class ProvisioningStateTest {
         val p2 = "ioning saved. Device: HyperFlow-12AB34.\n".toByteArray(Charsets.UTF_8)
         assertEquals(listOf("HyperFlow 1.0.0: boot"), framer.append(p1, p1.size))
         assertEquals(listOf("Provisioning saved. Device: HyperFlow-12AB34."), framer.append(p2, p2.size))
+
+        val noisy = byteArrayOf(0x00) + "{\"action\":\"pong\",\"protocolVersion\":1,\"chipId\":\"33064A\"}\n".toByteArray(Charsets.UTF_8)
+        val parsed = framer.append(noisy, noisy.size)
+        assertEquals(listOf("{\"action\":\"pong\",\"protocolVersion\":1,\"chipId\":\"33064A\"}"), parsed)
+    }
+
+    @Test fun usbHandshakeRecoveryReopensOnSilentFirstPassAndResetsOnlyWhenAllowed() {
+        assertEquals(
+            UsbHandshakeRecoveryAction.REOPEN_SESSION,
+            decideUsbHandshakeRecovery(passIndex = 0, sawBootloader = false, sawOlderHyperFlowFirmware = false, totalRxBytes = 0, allowResetRecovery = true),
+        )
+        assertEquals(
+            UsbHandshakeRecoveryAction.REOPEN_SESSION,
+            decideUsbHandshakeRecovery(passIndex = 0, sawBootloader = false, sawOlderHyperFlowFirmware = false, totalRxBytes = 0, allowResetRecovery = false),
+        )
+        assertEquals(
+            UsbHandshakeRecoveryAction.PULSE_RTS_RESET,
+            decideUsbHandshakeRecovery(passIndex = 1, sawBootloader = false, sawOlderHyperFlowFirmware = false, totalRxBytes = 0, allowResetRecovery = true),
+        )
+        assertEquals(
+            UsbHandshakeRecoveryAction.FAIL,
+            decideUsbHandshakeRecovery(passIndex = 1, sawBootloader = false, sawOlderHyperFlowFirmware = false, totalRxBytes = 0, allowResetRecovery = false),
+        )
+        assertEquals(
+            UsbHandshakeRecoveryAction.FAIL,
+            decideUsbHandshakeRecovery(passIndex = 2, sawBootloader = false, sawOlderHyperFlowFirmware = false, totalRxBytes = 0, allowResetRecovery = true),
+        )
+        assertEquals(
+            UsbHandshakeRecoveryAction.FAIL,
+            decideUsbHandshakeRecovery(passIndex = 0, sawBootloader = true, sawOlderHyperFlowFirmware = false, totalRxBytes = 12, allowResetRecovery = true),
+        )
+        assertEquals(
+            UsbHandshakeRecoveryAction.FAIL,
+            decideUsbHandshakeRecovery(passIndex = 0, sawBootloader = false, sawOlderHyperFlowFirmware = true, totalRxBytes = 12, allowResetRecovery = true),
+        )
+        assertEquals(
+            UsbHandshakeRecoveryAction.FAIL,
+            decideUsbHandshakeRecovery(passIndex = 0, sawBootloader = false, sawOlderHyperFlowFirmware = false, totalRxBytes = 5, allowResetRecovery = true),
+        )
+    }
+
+    @Test fun postTimeoutUsbDiagnosisReportsTlsAndNtpStatesAccurately() {
+        val tlsFailure = EspUsbWifiStatus(
+            wifiState = WifiConnectionState.CONNECTED,
+            ssid = "Home2G",
+            rssi = -58,
+            provisioned = true,
+            deviceId = "hf-1",
+            backendAuthenticated = false,
+            timeSynced = true,
+            firmwareVersion = "1.0.0",
+            telemetryState = "TLS_ERROR",
+            lastTelemetryHttpStatus = -1,
+            telemetryChecks = 4,
+            telemetryAttempts = 3,
+            wifiRawStatus = 3,
+            wifiDisconnectReason = 0,
+            lastSslErrorCode = 5,
+            lastSslError = "Incoming record is too large",
+        )
+        val tlsMsg = formatPostTimeoutUsbDiagnosis(tlsFailure)
+        assertTrue(tlsMsg.contains("attempted telemetry 3 time(s)"))
+        assertTrue(tlsMsg.contains("TLS error 5: Incoming record is too large"))
+
+        val ntpPending = tlsFailure.copy(
+            timeSynced = false,
+            telemetryState = "WAITING_FOR_TIME_SYNC",
+            lastTelemetryHttpStatus = 0,
+            telemetryAttempts = 0,
+            lastSslErrorCode = 0,
+            lastSslError = "",
+        )
+        val ntpMsg = formatPostTimeoutUsbDiagnosis(ntpPending)
+        assertTrue(ntpMsg.contains("joined Wi-Fi, but NTP time sync has not completed"))
+        assertFalse(ntpMsg.contains("has not joined Wi-Fi"))
     }
 
     @Test fun splitSerialChunksPreservesPayloadAndBoundsChunkSize() {
@@ -319,5 +412,41 @@ class ProvisioningStateTest {
         assertTrue(usbHandshakeFailureReason(false, true, 24).contains("older HyperFlow firmware"))
         assertTrue(usbHandshakeFailureReason(false, false, 0).contains("No serial response"))
         assertTrue(usbHandshakeFailureReason(true, false, 24).contains("bootloader mode"))
+    }
+
+    @Test fun compositionScopeCancellationIsHandledAsCancelledScan() {
+        assertTrue(isCompositionScopeCancellation(IllegalStateException("The coroutine scope left the composition")))
+        assertTrue(isCompositionScopeCancellation(IllegalStateException("outer", RuntimeException("The coroutine scope left the composition"))))
+        assertFalse(isCompositionScopeCancellation(IllegalStateException("Wi-Fi permission missing")))
+    }
+
+    @Test fun wifiDiscoveryCalculatesTheLocalSubnetBroadcastAddress() {
+        val broadcast = ipv4DirectedBroadcast(byteArrayOf(192.toByte(), 168.toByte(), 43, 17), 24)
+        assertEquals("192.168.43.255", broadcast?.hostAddress)
+        assertNull(ipv4DirectedBroadcast(byteArrayOf(192.toByte(), 168.toByte(), 43, 17), 31))
+        assertNull(ipv4DirectedBroadcast(byteArrayOf(192.toByte(), 168.toByte(), 43), 24))
+    }
+
+    @Test fun debugLogsRedactWifiAndDeviceCredentials() {
+        HyperFlowDebugLog.clear()
+        HyperFlowDebugLog.add(
+            "test",
+            "ssid=HomeNet password=wifi-secret deviceToken=device-secret setupSecret=setup-secret token=bearer-secret",
+        )
+        val assignmentLog = HyperFlowDebugLog.lines.value.joinToString("\n")
+        assertTrue(assignmentLog.contains("<redacted>"))
+        assertFalse(assignmentLog.contains("HomeNet"))
+        assertFalse(assignmentLog.contains("wifi-secret"))
+        assertFalse(assignmentLog.contains("device-secret"))
+        assertFalse(assignmentLog.contains("setup-secret"))
+        assertFalse(assignmentLog.contains("bearer-secret"))
+
+        HyperFlowDebugLog.clear()
+        HyperFlowDebugLog.add("test", """{"ssid":"HomeNet","password":"wifi-secret","deviceToken":"device-secret"}""")
+        val jsonLog = HyperFlowDebugLog.lines.value.joinToString("\n")
+        assertFalse(jsonLog.contains("HomeNet"))
+        assertFalse(jsonLog.contains("wifi-secret"))
+        assertFalse(jsonLog.contains("device-secret"))
+        HyperFlowDebugLog.clear()
     }
 }

@@ -16,6 +16,12 @@ enum class WifiConnectionState : uint8_t {
 constexpr uint32_t WIFI_INITIAL_RETRY_MS = 15000UL;
 constexpr uint32_t WIFI_AUTH_FAIL_RETRY_MS = 30000UL;
 constexpr uint32_t WIFI_MAX_RETRY_MS = 60000UL;
+constexpr uint16_t WIFI_REASON_AUTH_FAIL = 202;
+constexpr uint16_t WIFI_REASON_HANDSHAKE_TIMEOUT = 204;
+constexpr uint16_t WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT = 15;
+constexpr uint16_t WIFI_REASON_8021X_AUTH_FAILED = 23;
+constexpr uint16_t WIFI_REASON_CIPHER_REJECTED = 24;
+constexpr uint16_t WIFI_REASON_NO_AP_FOUND = 201;
 
 const char* wifiStateCode(WifiConnectionState state);
 const char* wifiStateLabel(WifiConnectionState state);
@@ -43,6 +49,8 @@ WifiConnectionState resolveWifiConnectionState(
 
 /** Computes bounded exponential backoff between Wi-Fi reconnect attempts. */
 uint32_t nextWifiRetryDelayMs(uint32_t currentDelayMs, WifiConnectionState state);
+bool wifiDisconnectIndicatesAuthenticationFailure(uint16_t reason);
+bool wifiDisconnectIndicatesMissingNetwork(uint16_t reason);
 
 enum class LineFeedResult : uint8_t {
   Incomplete = 0,

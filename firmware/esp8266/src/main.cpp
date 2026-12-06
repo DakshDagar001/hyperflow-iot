@@ -197,6 +197,14 @@ void writeWifiStatusLine() {
   status["deviceId"] = config.deviceId;
   status["backendAuthenticated"] = backendAuthenticated;
   status["timeSynced"] = network.timeSynced();
+  status["wifiRawStatus"] = static_cast<int>(WiFi.status());
+  status["telemetryState"] = network.telemetryStateCode();
+  status["lastTelemetryHttpStatus"] = network.lastTelemetryHttpStatus();
+  status["telemetryChecks"] = network.telemetryChecks();
+  status["telemetryAttempts"] = network.telemetryAttempts();
+  status["wifiDisconnectReason"] = network.wifiDisconnectReason();
+  status["lastSslErrorCode"] = network.lastSslErrorCode();
+  status["lastSslError"] = network.lastSslError();
   status["firmwareVersion"] = HF_FIRMWARE_VERSION;
   String out;
   serializeJson(status, out);
@@ -380,18 +388,28 @@ void loopOnce() {
   if (!state.safetyReady) pump.forceOff(now, state);
   else pump.update(now, config, state, true, floats.overflowNormal(), floats.sourceAvailable());
 
-  if (static_cast<int32_t>(now - nextTelemetryAt) >= 0) {
+  bool madeCloudRequest = false;
+  // Prioritize pending USB serial commands so incoming handshake/provisioning bytes are never
+  // queued behind a synchronous DNS/TLS round-trip.
+  if (Serial.available() == 0 && static_cast<int32_t>(now - nextTelemetryAt) >= 0) {
     if (network.submitTelemetry(config, state)) backendAuthenticated = true;
     else if (network.backendAuthRejected()) backendAuthenticated = false;
-    nextTelemetryAt = now + TELEMETRY_INTERVAL_MS;
+    nextTelemetryAt = millis() + TELEMETRY_INTERVAL_MS;
+    madeCloudRequest = network.connected() && network.timeSynced();
   }
   pollSerialProvisioning();
-  if (static_cast<int32_t>(now - nextCommandPollAt) >= 0 && network.connected() && network.timeSynced()) {
+  // Do not run two synchronous TLS requests in one pass. Each may take 8 s, starving USB serial
+  // command handling and delaying the first telemetry heartbeat on a cold Render wake-up.
+  if (!madeCloudRequest && Serial.available() == 0 && static_cast<int32_t>(now - nextCommandPollAt) >= 0 && network.connected() && network.timeSynced()) {
     JsonDocument response;
     if (network.pollCommand(config, response)) processCloudCommand(response, config, state, pump, network, state.safetyReady);
-    nextCommandPollAt = now + COMMAND_POLL_INTERVAL_MS;
+    nextCommandPollAt = millis() + COMMAND_POLL_INTERVAL_MS;
   }
-  digitalWrite(Pins::BlueLed, network.connected() ? LOW : HIGH);
+  // D0 is an optional active-low status LED: steady on means associated, blinking means waiting
+  // for Wi-Fi. This distinguishes a boot flash from a successful network connection.
+  const bool wifiConnected = network.connected();
+  const bool wifiStatusLedOn = wifiConnected || ((now / 500UL) % 2UL == 0UL);
+  digitalWrite(Pins::BlueLed, wifiStatusLedOn ? LOW : HIGH);
   pollSerialProvisioning();
   yield();
 }

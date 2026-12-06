@@ -69,6 +69,16 @@ uint32_t nextWifiRetryDelayMs(uint32_t currentDelayMs, WifiConnectionState state
   return currentDelayMs * 2UL;
 }
 
+bool wifiDisconnectIndicatesAuthenticationFailure(uint16_t reason) {
+  return reason == WIFI_REASON_AUTH_FAIL || reason == WIFI_REASON_HANDSHAKE_TIMEOUT ||
+         reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT || reason == WIFI_REASON_8021X_AUTH_FAILED ||
+         reason == WIFI_REASON_CIPHER_REJECTED;
+}
+
+bool wifiDisconnectIndicatesMissingNetwork(uint16_t reason) {
+  return reason == WIFI_REASON_NO_AP_FOUND;
+}
+
 void SerialLineAccumulator::reset() {
   len_ = 0;
   overflowed_ = false;
@@ -76,7 +86,7 @@ void SerialLineAccumulator::reset() {
 }
 
 LineFeedResult SerialLineAccumulator::feed(char ch, char* outBuf, size_t outBufSize, size_t& outLen) {
-  if (ch == '\r') return LineFeedResult::Incomplete;
+  if (ch == '\r' || ch == '\0') return LineFeedResult::Incomplete;
   if (ch == '\n') {
     if (overflowed_) {
       reset();

@@ -6,9 +6,11 @@
 #include <time.h>
 
 namespace {
+constexpr char API_HOST[] = "hyperflow-backend-rsox.onrender.com";
 constexpr char API_ROOT[] = "https://hyperflow-backend-rsox.onrender.com";
 // Render cold starts + BearSSL TLS handshake on 80 MHz ESP8266 need > 1.5s.
 constexpr uint16_t REQUEST_TIMEOUT_MS = 8000;
+constexpr uint32_t DNS_TIMEOUT_MS = 4000;
 constexpr uint32_t NTP_FAST_CHECK_MS = 1000;
 constexpr uint32_t NTP_SYNCED_CHECK_MS = 30000;
 
@@ -20,41 +22,57 @@ void startWifiConnection(const DeviceConfig& config) {
   }
 }
 
-int postJson(const DeviceConfig& config, const String& path, const String& body, String* response = nullptr) {
+int runHttpsRequest(
+    const DeviceConfig& config,
+    const String& path,
+    const String* postBody,
+    String* response,
+    int& sslErrCode,
+    char* sslErrBuf,
+    size_t sslErrBufLen) {
+  sslErrCode = 0;
+  if (sslErrBuf != nullptr && sslErrBufLen > 0) sslErrBuf[0] = '\0';
   if (WiFi.status() != WL_CONNECTED) return -1;
-  BearSSL::WiFiClientSecure client;
-  BearSSL::X509List trust(GTS_ROOT_R4);
-  client.setTrustAnchors(&trust);
-  client.setBufferSizes(2048, 1024);
-  client.setTimeout(REQUEST_TIMEOUT_MS);
-  HTTPClient http;
-  http.setTimeout(REQUEST_TIMEOUT_MS);
-  if (!http.begin(client, path)) return -2;
-  http.addHeader("Content-Type", "application/json");
-  http.addHeader("Accept", "application/json");
-  http.addHeader("X-Device-ID", config.deviceId);
-  http.addHeader("X-Device-Token", config.deviceToken);
-  const int code = http.POST(body);
-  if (response && code > 0) *response = http.getString();
-  http.end();
-  return code;
-}
 
-int getJson(const DeviceConfig& config, const String& path, String& response) {
-  if (WiFi.status() != WL_CONNECTED) return -1;
+  // Prime lwIP DNS cache with a bounded timeout so unreachable DNS never blocks serial
+  // provisioning for 15 s inside WiFiClientSecure::connect(), while still passing the
+  // hostname URL to HTTPClient/BearSSL for SNI and X.509 hostname verification.
+  IPAddress resolvedIp;
+  if (!WiFi.hostByName(API_HOST, resolvedIp, DNS_TIMEOUT_MS)) {
+    if (sslErrBuf != nullptr && sslErrBufLen > 0) {
+      snprintf(sslErrBuf, sslErrBufLen, "DNS lookup failed");
+    }
+    return -1;
+  }
+
   BearSSL::WiFiClientSecure client;
   BearSSL::X509List trust(GTS_ROOT_R4);
   client.setTrustAnchors(&trust);
-  client.setBufferSizes(2048, 1024);
+  const time_t nowEpoch = time(nullptr);
+  if (nowEpoch > 1'700'000'000) {
+    client.setX509Time(nowEpoch);
+  }
+  // Render/Cloudflare ignores TLS MFLN=2048 and sends a ~2.5 KB certificate chain record;
+  // 2048-byte RX buffer aborts every handshake with BR_ERR_TOO_LARGE.
+  client.setBufferSizes(8192, 1024);
   client.setTimeout(REQUEST_TIMEOUT_MS);
+
   HTTPClient http;
   http.setTimeout(REQUEST_TIMEOUT_MS);
   if (!http.begin(client, path)) return -2;
   http.addHeader("Accept", "application/json");
   http.addHeader("X-Device-ID", config.deviceId);
   http.addHeader("X-Device-Token", config.deviceToken);
-  const int code = http.GET();
-  if (code > 0) response = http.getString();
+  if (postBody != nullptr) {
+    http.addHeader("Content-Type", "application/json");
+  }
+
+  const int code = postBody != nullptr ? http.POST(*postBody) : http.GET();
+  if (code <= 0) {
+    sslErrCode = client.getLastSSLError(sslErrBuf, sslErrBufLen);
+  } else if (response != nullptr) {
+    *response = http.getString();
+  }
   http.end();
   return code;
 }
@@ -71,11 +89,23 @@ void NetworkManager::begin(const DeviceConfig& config, bool keepProvisioningAp) 
   wasConnectedLastTick_ = false;
   pendingReconnectEvent_ = false;
   backendAuthRejected_ = false;
+  lastWifiDisconnectReason_ = 0;
+  disconnectHandler_ = WiFi.onStationModeDisconnected([this](const WiFiEventStationModeDisconnected& event) {
+    lastWifiDisconnectReason_ = static_cast<uint16_t>(event.reason);
+  });
   lastHttpStatus_ = 0;
+  lastTelemetryHttpStatus_ = 0;
+  lastSslErrorCode_ = 0;
+  lastSslError_[0] = '\0';
+  telemetryChecks_ = 0;
+  telemetryAttempts_ = 0;
+  telemetryStateCode_ = "WAITING_FOR_WIFI";
   retryDelayMs_ = HyperFlow::WIFI_INITIAL_RETRY_MS;
   timeSynced_ = false;
   nextTimeCheckMs_ = 0;
-  bootId_ = String(ESP.getChipId(), HEX) + "-" + String(micros(), HEX);
+  char bootIdBuf[20];
+  snprintf(bootIdBuf, sizeof(bootIdBuf), "%06x-%08lx", ESP.getChipId(), static_cast<unsigned long>(micros()));
+  bootId_ = bootIdBuf;
 
   if (!config.provisioned || config.wifiSsid.length() == 0) {
     wifiState_ = HyperFlow::WifiConnectionState::WifiNotConfigured;
@@ -117,9 +147,9 @@ void NetworkManager::updateWifi(uint32_t now, const DeviceConfig& config) {
       config.provisioned,
       ssidConfigured,
       isConnected,
-      raw == WL_WRONG_PASSWORD,
+      raw == WL_WRONG_PASSWORD || HyperFlow::wifiDisconnectIndicatesAuthenticationFailure(wifiDisconnectReason()),
       raw == WL_CONNECT_FAILED,
-      raw == WL_NO_SSID_AVAIL,
+      raw == WL_NO_SSID_AVAIL || HyperFlow::wifiDisconnectIndicatesMissingNetwork(wifiDisconnectReason()),
       wasEverConnected_,
       backendAuthRejected_);
 
@@ -143,7 +173,15 @@ void NetworkManager::updateWifi(uint32_t now, const DeviceConfig& config) {
 }
 
 bool NetworkManager::submitTelemetry(const DeviceConfig& config, DeviceState& s) {
-  if (!connected() || !timeSynced_) return false;
+  ++telemetryChecks_;
+  if (!connected()) {
+    telemetryStateCode_ = "WAITING_FOR_WIFI";
+    return false;
+  }
+  if (!timeSynced_) {
+    telemetryStateCode_ = "WAITING_FOR_TIME_SYNC";
+    return false;
+  }
   JsonDocument doc;
   const uint32_t sequence = s.sequenceNumber++;
   doc["protocolVersion"] = 1;
@@ -168,7 +206,10 @@ bool NetworkManager::submitTelemetry(const DeviceConfig& config, DeviceState& s)
   doc["safetyState"] = s.safetyReady ? "READY" : "BLOCKED";
   doc["ultrasonicStatus"] = s.sensor == SensorState::Ok ? "OK" : s.sensor == SensorState::Missing ? "MISSING" : "FAULT";
   doc["uptimeSeconds"] = millis() / 1000;
-  doc["wifiRssi"] = WiFi.RSSI();
+  const int32_t rssi = WiFi.RSSI();
+  if (rssi >= -127 && rssi <= 0) {
+    doc["wifiRssi"] = rssi;
+  }
   JsonArray faults = doc["faultCodes"].to<JsonArray>();
   if (s.faults & FaultUnprovisioned) faults.add("UNPROVISIONED");
   if (s.faults & FaultFloatConfig) faults.add("FLOAT_POLARITY_UNVERIFIED");
@@ -205,15 +246,33 @@ bool NetworkManager::submitTelemetry(const DeviceConfig& config, DeviceState& s)
   }
   String body;
   serializeJson(doc, body);
-  const int code = postJson(config, String(API_ROOT) + "/v1/device/telemetry", body);
+  ++telemetryAttempts_;
+  const int prevTelemetryStatus = lastTelemetryHttpStatus_;
+  const int code = runHttpsRequest(
+      config, String(API_ROOT) + "/v1/device/telemetry", &body, nullptr, lastSslErrorCode_, lastSslError_, sizeof(lastSslError_));
+  lastTelemetryHttpStatus_ = code;
   lastHttpStatus_ = code;
   if (code == 401 || code == 403) {
     backendAuthRejected_ = true;
     wifiState_ = HyperFlow::WifiConnectionState::AuthFailed;
+    telemetryStateCode_ = "AUTH_REJECTED";
     Serial.println("HyperFlow Cloud: device authentication rejected by backend");
     return false;
   }
   const bool accepted = code >= 200 && code < 300;
+  if (accepted) {
+    telemetryStateCode_ = "ACCEPTED";
+  } else if (code <= 0) {
+    telemetryStateCode_ = lastSslErrorCode_ != 0 ? "TLS_ERROR" : "CONNECT_ERROR";
+    if (code != prevTelemetryStatus) {
+      Serial.printf("HyperFlow Cloud: telemetry request failed (code=%d, ssl=%d: %s)\n", code, lastSslErrorCode_, lastSslError_);
+    }
+  } else {
+    telemetryStateCode_ = "HTTP_ERROR";
+    if (code != prevTelemetryStatus) {
+      Serial.printf("HyperFlow Cloud: telemetry rejected (http=%d)\n", code);
+    }
+  }
   if (accepted) {
     backendAuthRejected_ = false;
     pendingReconnectEvent_ = false;
@@ -226,7 +285,8 @@ bool NetworkManager::submitTelemetry(const DeviceConfig& config, DeviceState& s)
 
 bool NetworkManager::pollCommand(const DeviceConfig& config, JsonDocument& command) {
   String response;
-  const int code = getJson(config, String(API_ROOT) + "/v1/device/commands/next", response);
+  const int code = runHttpsRequest(
+      config, String(API_ROOT) + "/v1/device/commands/next", nullptr, &response, lastSslErrorCode_, lastSslError_, sizeof(lastSslError_));
   lastHttpStatus_ = code;
   if (code == 401 || code == 403) {
     backendAuthRejected_ = true;
@@ -244,6 +304,7 @@ bool NetworkManager::acknowledge(const DeviceConfig& config, const String& id, c
   doc["result"] = result;
   String body;
   serializeJson(doc, body);
-  const int code = postJson(config, String(API_ROOT) + "/v1/device/commands/" + id + "/ack", body);
+  const int code = runHttpsRequest(
+      config, String(API_ROOT) + "/v1/device/commands/" + id + "/ack", &body, nullptr, lastSslErrorCode_, lastSslError_, sizeof(lastSslError_));
   return code >= 200 && code < 300;
 }

@@ -5,12 +5,12 @@ HyperFlow has three connection choices: same Wi-Fi, phone hotspot, and USB cable
 ## Wireless setup
 
 1. For **Same Wi-Fi**, connect both phone and ESP8266 to the same router. For **Phone hotspot**, turn on the phone hotspot and connect the ESP8266 to it first.
-2. Select that choice in the app. It broadcasts a local discovery request and lists ESP8266 devices with their local IP and pairing-window status.
+2. Select that choice in the app. Discovery binds to the phone's Wi-Fi route (or hotspot interface) and broadcasts on that subnet, then lists ESP8266 devices with their local IP and pairing-window status. The local claim request uses that same network route.
 3. Hold the board's D3/GPIO0 button for 3 seconds after normal boot. This opens the pairing endpoint for up to 2 minutes on the ESP's existing Wi-Fi connection. It does not start an access point or change either device's network. Do not hold this boot-strap pin during reset/power-up.
 4. Select the detected board and pair it. The app registers it with the signed-in Firebase account and sends the device ID/token over the local network. The ESP retains its current Wi-Fi credentials, calibration, sensor settings, and safety configuration.
 5. The ESP sends authenticated HTTPS telemetry to Render. The app waits for Render acceptance and a fresh Firestore heartbeat before reporting it online. The offline cutoff is 20 seconds. The pairing endpoint closes after success or timeout.
 
-The pairing endpoint is physically enabled and uses local HTTP; use a trusted private Wi-Fi or hotspot while pairing. A new/unconfigured board has no LAN connection to discover, so connect it once over **USB cable** and enter the intended Wi-Fi credentials there. No temporary HyperFlow Wi-Fi network is created.
+The pairing endpoint is physically enabled and uses local HTTP; use a trusted private Wi-Fi or hotspot while pairing. A new/unconfigured board has no LAN connection to discover, so connect it once over **USB cable** and enter the intended Wi-Fi credentials there. No temporary HyperFlow Wi-Fi network is created. If discovery finds no response, the debug build's **Logs** panel shows the selected phone interface, UDP sends/replies, scan cancellations, and USB/cloud stages; Wi-Fi status over USB also reports NTP and last telemetry HTTP status.
 
 A new/unconfigured board has no current Wi-Fi to scan, so perform the initial configuration over USB cable: the Android app or Windows tool writes the intended Wi-Fi credentials, device identity, and calibration through the USB serial connection. After the ESP joins that network, future account pairing can use Same Wi-Fi or Phone hotspot discovery.
 

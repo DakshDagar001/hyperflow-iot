@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -30,7 +32,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -54,18 +58,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import android.widget.Toast
 import com.hyper.flow.BuildConfig
 import com.hyper.flow.cloud.CloudState
 import com.hyper.flow.cloud.CloudViewModel
 import com.hyper.flow.device.ProvisioningStep
+import com.hyper.flow.device.HyperFlowDebugLog
 import com.hyper.flow.device.SetupMode
 import com.hyper.flow.device.UsbActionMode
 import com.hyper.flow.device.WifiConnectionState
+import com.hyper.flow.device.wifiDisconnectReasonLabel
+import com.hyper.flow.device.wifiRawStatusLabel
 import com.hyper.flow.device.evaluateUsbProvisioningReadiness
 import com.hyper.flow.device.evaluateUsbWifiUpdateReadiness
 import com.hyper.flow.device.isRecentHeartbeat
@@ -94,9 +106,15 @@ fun DeviceSetupScreen(
     val devices by cloudVm.devices.collectAsStateWithLifecycle()
     val selectedId by cloudVm.selectedDeviceId.collectAsStateWithLifecycle()
     val ui by provisioningVm.uiState.collectAsStateWithLifecycle()
+    val debugLines by HyperFlowDebugLog.lines.collectAsStateWithLifecycle()
+    var showDebugOverlay by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(initialMode, initialUsbAction) {
         provisioningVm.initializeForLaunch(initialMode, initialUsbAction)
+    }
+
+    LaunchedEffect(cloudState, devices.size) {
+        HyperFlowDebugLog.add("Cloud", "Connection state=$cloudState; visibleDevices=${devices.size}")
     }
 
     val active = remember(devices) { devices.filterNot { it.revoked } }
@@ -106,6 +124,7 @@ fun DeviceSetupScreen(
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(Unit) {
+        HyperFlowDebugLog.add("UI", "Device setup screen opened")
         while (true) {
             nowMs = System.currentTimeMillis()
             delay(1_000L)
@@ -203,15 +222,21 @@ fun DeviceSetupScreen(
                     .padding(horizontal = HyperFlowSpacing.lg, vertical = HyperFlowSpacing.lg),
                 verticalArrangement = Arrangement.spacedBy(HyperFlowSpacing.md),
             ) {
-                Text(
-                    text = if (ui.mode == SetupMode.USB && ui.usbActionMode == UsbActionMode.UPDATE_WIFI) {
-                        "Update Controller Wi-Fi"
-                    } else {
-                        "Connect Controller"
-                    },
-                    color = colors.textPrimary,
-                    style = MaterialTheme.typography.headlineMedium,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (ui.mode == SetupMode.USB && ui.usbActionMode == UsbActionMode.UPDATE_WIFI) {
+                            "Update Controller Wi-Fi"
+                        } else {
+                            "Connect Controller"
+                        },
+                        modifier = Modifier.weight(1f),
+                        color = colors.textPrimary,
+                        style = MaterialTheme.typography.headlineMedium,
+                    )
+                    if (BuildConfig.DEBUG) {
+                        TextButton(onClick = { showDebugOverlay = true }) { Text("Logs") }
+                    }
+                }
                 Text(
                     text = "Configure 2.4 GHz home Wi-Fi or Android mobile hotspot connectivity for your ESP8266 controller.",
                     color = colors.textMuted,
@@ -255,8 +280,14 @@ fun DeviceSetupScreen(
                         Spacer(Modifier.height(6.dp))
                         val ssidDisplay = usbStatus.ssid.ifBlank { "None" }
                         val rssiDisplay = usbStatus.rssi?.let { " · $it dBm" } ?: ""
+                        val disconnectReason = wifiDisconnectReasonLabel(usbStatus.wifiDisconnectReason)
                         Text(
-                            text = "USB diagnostic · SSID: $ssidDisplay$rssiDisplay · Backend auth: ${if (usbStatus.backendAuthenticated) "Verified" else "Pending"} · FW ${usbStatus.firmwareVersion}",
+                            text = "USB diagnostic · SSID: $ssidDisplay$rssiDisplay\n" +
+                                "Backend: ${if (usbStatus.backendAuthenticated) "verified" else "pending"} · Time sync: ${if (usbStatus.timeSynced) "yes" else "waiting"}\n" +
+                                "Telemetry: ${usbStatus.telemetryState} · HTTP ${usbStatus.lastTelemetryHttpStatus} · ${usbStatus.telemetryAttempts} attempts\n" +
+                                "Wi-Fi radio: ${wifiRawStatusLabel(usbStatus.wifiRawStatus)} (${usbStatus.wifiRawStatus})" +
+                                (disconnectReason?.let { " · $it" } ?: "") + "\n" +
+                                "Firmware ${usbStatus.firmwareVersion}",
                             color = colors.textPrimary,
                             style = MaterialTheme.typography.labelSmall,
                         )
@@ -414,7 +445,7 @@ fun DeviceSetupScreen(
                             if (ui.discoveredDevices.isEmpty() && !ui.isScanningWifi) {
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = "No controller found yet. Ensure both devices share the same 2.4 GHz network and try again.",
+                                    text = "No controller replied. It must already be provisioned and connected to this same 2.4 GHz network. For a phone hotspot, connect the ESP8266 to that hotspot first; use USB for first-time Wi-Fi setup.",
                                     color = colors.textMuted,
                                     style = MaterialTheme.typography.bodySmall,
                                 )
@@ -850,14 +881,12 @@ fun DeviceSetupScreen(
                         }
 
                         ui.lastFirmwareAck?.let { ack ->
-                            if (ui.step == ProvisioningStep.WAITING_HEARTBEAT || ui.step == ProvisioningStep.COMPLETED) {
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = "ESP8266 ACK: $ack",
-                                    color = colors.success,
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
-                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "ESP8266 ACK: $ack",
+                                color = colors.success,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
                         }
 
                         ui.successMessage?.let { msg ->
@@ -890,5 +919,70 @@ fun DeviceSetupScreen(
                 }
             }
         }
+
+        if (BuildConfig.DEBUG) {
+            FloatingActionButton(
+                onClick = { showDebugOverlay = true },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 80.dp),
+            ) {
+                Text("Logs")
+            }
+        }
+
+        if (BuildConfig.DEBUG && showDebugOverlay) {
+            HyperFlowDiagnosticsDialog(
+                lines = debugLines,
+                onDismiss = { showDebugOverlay = false },
+                onClear = HyperFlowDebugLog::clear,
+            )
+        }
     }
+}
+
+@Composable
+private fun HyperFlowDiagnosticsDialog(
+    lines: List<String>,
+    onDismiss: () -> Unit,
+    onClear: () -> Unit,
+) {
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val colors = HyperFlowTheme.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("HyperFlow debug logs") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Debug build only. Wi-Fi passwords and device tokens are excluded.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                )
+                SelectionContainer {
+                    Text(
+                        text = lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
+                            ?: "No diagnostics recorded yet. Retry USB status or provisioning, then reopen this panel.",
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = colors.textPrimary,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onClear) { Text("Clear") }
+                TextButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(lines.joinToString("\n")))
+                        Toast.makeText(context, "Debug logs copied", Toast.LENGTH_SHORT).show()
+                    },
+                ) { Text("Copy logs") }
+            }
+        },
+    )
 }

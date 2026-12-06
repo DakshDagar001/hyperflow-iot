@@ -9,6 +9,15 @@ enum class SetupMode(val label: String) {
     USB("USB OTG cable"),
 }
 
+internal fun isFreshHardwareHeartbeat(
+    dataSource: String?,
+    timestampMs: Long?,
+    afterMs: Long,
+    nowMs: Long,
+    timeoutMs: Long = 20_000L,
+): Boolean = dataSource.equals("HARDWARE", ignoreCase = true) &&
+    timestampMs != null && timestampMs >= afterMs - 3_000L && isRecentHeartbeat(timestampMs, nowMs, timeoutMs)
+
 enum class UsbActionMode(val label: String) {
     INITIAL_SETUP("First-Time Setup"),
     UPDATE_WIFI("Update Wi-Fi Only"),

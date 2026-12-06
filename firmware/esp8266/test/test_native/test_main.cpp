@@ -105,6 +105,15 @@ void test_wifi_retry_backoff_is_bounded() {
   TEST_ASSERT_EQUAL_UINT32(30000UL, HyperFlow::nextWifiRetryDelayMs(15000UL, WifiConnectionState::AuthFailed));
 }
 
+void test_wifi_disconnect_reasons_distinguish_auth_from_missing_network() {
+  TEST_ASSERT_TRUE(HyperFlow::wifiDisconnectIndicatesAuthenticationFailure(HyperFlow::WIFI_REASON_AUTH_FAIL));
+  TEST_ASSERT_TRUE(HyperFlow::wifiDisconnectIndicatesAuthenticationFailure(HyperFlow::WIFI_REASON_HANDSHAKE_TIMEOUT));
+  TEST_ASSERT_TRUE(HyperFlow::wifiDisconnectIndicatesAuthenticationFailure(HyperFlow::WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT));
+  TEST_ASSERT_FALSE(HyperFlow::wifiDisconnectIndicatesAuthenticationFailure(HyperFlow::WIFI_REASON_NO_AP_FOUND));
+  TEST_ASSERT_TRUE(HyperFlow::wifiDisconnectIndicatesMissingNetwork(HyperFlow::WIFI_REASON_NO_AP_FOUND));
+  TEST_ASSERT_FALSE(HyperFlow::wifiDisconnectIndicatesMissingNetwork(HyperFlow::WIFI_REASON_AUTH_FAIL));
+}
+
 void test_serial_line_accumulator_handles_partial_reads_and_overflow() {
   HyperFlow::SerialLineAccumulator acc;
   char out[64] = {};
@@ -118,6 +127,14 @@ void test_serial_line_accumulator_handles_partial_reads_and_overflow() {
   HyperFlow::LineFeedResult last = HyperFlow::LineFeedResult::Incomplete;
   for (size_t i = 0; chunk2[i] != '\0'; ++i) {
     last = acc.feed(chunk2[i], out, sizeof(out), outLen);
+  }
+  TEST_ASSERT_EQUAL(static_cast<int>(HyperFlow::LineFeedResult::Complete), static_cast<int>(last));
+  TEST_ASSERT_EQUAL_STRING("{\"action\":\"ping\"}", out);
+
+  // Leading or embedded NUL noise from UART baud transitions must not poison the command line.
+  const char noisy[] = {'\0', '{', '"', 'a', 'c', 't', 'i', 'o', 'n', '"', ':', '"', 'p', 'i', 'n', 'g', '"', '}', '\n'};
+  for (size_t i = 0; i < sizeof(noisy); ++i) {
+    last = acc.feed(noisy[i], out, sizeof(out), outLen);
   }
   TEST_ASSERT_EQUAL(static_cast<int>(HyperFlow::LineFeedResult::Complete), static_cast<int>(last));
   TEST_ASSERT_EQUAL_STRING("{\"action\":\"ping\"}", out);
@@ -148,6 +165,7 @@ int main() {
   RUN_TEST(test_wifi_credential_validation);
   RUN_TEST(test_wifi_six_state_resolution_and_reconnection);
   RUN_TEST(test_wifi_retry_backoff_is_bounded);
+  RUN_TEST(test_wifi_disconnect_reasons_distinguish_auth_from_missing_network);
   RUN_TEST(test_serial_line_accumulator_handles_partial_reads_and_overflow);
   return UNITY_END();
 }

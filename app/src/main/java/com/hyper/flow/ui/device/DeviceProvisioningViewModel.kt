@@ -17,6 +17,7 @@ import com.hyper.flow.cloud.DeviceProvisioning
 import com.hyper.flow.data.SettingsRepository
 import com.hyper.flow.device.DiscoveredEspDevice
 import com.hyper.flow.device.EspUsbWifiStatus
+import com.hyper.flow.device.HyperFlowDebugLog
 import com.hyper.flow.device.ProvisioningInput
 import com.hyper.flow.device.ProvisioningStep
 import com.hyper.flow.device.SetupMode
@@ -28,8 +29,11 @@ import com.hyper.flow.device.discoverEspDevices
 import com.hyper.flow.device.evaluateUsbProvisioningReadiness
 import com.hyper.flow.device.evaluateUsbWifiUpdateReadiness
 import com.hyper.flow.device.formatCalibrationField
+import com.hyper.flow.device.formatPostTimeoutUsbDiagnosis
 import com.hyper.flow.device.hasUsbPermission
 import com.hyper.flow.device.isRecentHeartbeat
+import com.hyper.flow.device.isCompositionScopeCancellation
+import com.hyper.flow.device.isFreshHardwareHeartbeat
 import com.hyper.flow.device.localDeviceRequest
 import com.hyper.flow.device.newSetupSecret
 import com.hyper.flow.device.provisionUsb
@@ -37,6 +41,8 @@ import com.hyper.flow.device.queryEspWifiStatusOverUsb
 import com.hyper.flow.device.requestUsbPermission
 import com.hyper.flow.device.supportedUsbSerialDevices
 import com.hyper.flow.device.updateWifiOverUsb
+import com.hyper.flow.device.wifiDisconnectReasonLabel
+import com.hyper.flow.device.wifiRawStatusLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -115,6 +121,7 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
     private var calibrationEditedByUser = false
     private var initialLaunchApplied = false
     private var scanJob: Job? = null
+    private var scanGeneration = 0L
     private var permissionJob: Job? = null
     private var provisioningJob: Job? = null
 
@@ -192,8 +199,7 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
             if (mode == SetupMode.USB) refreshUsbDevices()
             return
         }
-        scanJob?.cancel()
-        scanJob = null
+        cancelScan()
         _uiState.update {
             it.copy(
                 mode = mode,
@@ -300,8 +306,10 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
 
     fun scanForEsp() {
         if (_uiState.value.isProvisioning) return
-        scanJob?.cancel()
+        cancelScan()
+        val requestGeneration = ++scanGeneration
         scanJob = viewModelScope.launch {
+            HyperFlowDebugLog.add("Discovery", "Controller scan requested (mode=${_uiState.value.mode.name})")
             _uiState.update {
                 it.copy(
                     isScanningWifi = true,
@@ -311,7 +319,12 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             try {
-                val found = discoverEspDevices()
+                val found = discoverEspDevices(
+                    context = getApplication(),
+                    preferHotspot = _uiState.value.mode == SetupMode.PHONE_HOTSPOT,
+                )
+                if (requestGeneration != scanGeneration) return@launch
+                HyperFlowDebugLog.add("Discovery", "Controller scan completed (controllers=${found.size})")
                 _uiState.update { state ->
                     val nextChip = if (found.any { it.chipId == state.selectedEspChipId }) {
                         state.selectedEspChipId
@@ -327,18 +340,57 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             } catch (cancelled: CancellationException) {
+                val description = if (isCompositionScopeCancellation(cancelled)) {
+                    "Controller scan ended with composition; scan state reset without an error"
+                } else {
+                    "Controller scan cancelled"
+                }
+                HyperFlowDebugLog.add("Discovery", description)
+                if (requestGeneration == scanGeneration) {
+                    _uiState.update { state ->
+                        if (state.step == ProvisioningStep.SCANNING_WIFI) {
+                            state.copy(isScanningWifi = false, step = ProvisioningStep.IDLE, stageMessage = "Scan cancelled", errorMessage = null)
+                        } else state
+                    }
+                }
                 throw cancelled
             } catch (t: Throwable) {
-                _uiState.update {
-                    it.copy(
-                        isScanningWifi = false,
-                        step = ProvisioningStep.IDLE,
-                        stageMessage = "Scan interrupted",
-                        errorMessage = t.message ?: "Could not scan the current Wi-Fi network.",
-                    )
+                if (isCompositionScopeCancellation(t)) {
+                    HyperFlowDebugLog.add("Discovery", "Ignored composition cancellation; ending scan cleanly")
+                    if (requestGeneration == scanGeneration) {
+                        _uiState.update { state ->
+                            if (state.step == ProvisioningStep.SCANNING_WIFI) {
+                                state.copy(isScanningWifi = false, step = ProvisioningStep.IDLE, stageMessage = "Scan cancelled", errorMessage = null)
+                            } else state
+                        }
+                    }
+                } else if (requestGeneration == scanGeneration) {
+                    HyperFlowDebugLog.add("Discovery", "Controller scan failed (${t.javaClass.simpleName}): ${t.message ?: "no detail"}")
+                    _uiState.update {
+                        it.copy(
+                            isScanningWifi = false,
+                            step = ProvisioningStep.IDLE,
+                            stageMessage = "Scan interrupted",
+                            errorMessage = t.message ?: "Could not scan the current Wi-Fi network.",
+                        )
+                    }
+                }
+            } finally {
+                if (requestGeneration == scanGeneration) {
+                    _uiState.update { state ->
+                        if (state.isScanningWifi && state.step == ProvisioningStep.SCANNING_WIFI) {
+                            state.copy(isScanningWifi = false, step = ProvisioningStep.IDLE, stageMessage = "Scan stopped")
+                        } else state
+                    }
                 }
             }
         }
+    }
+
+    private fun cancelScan() {
+        scanGeneration++
+        scanJob?.cancel()
+        scanJob = null
     }
 
     fun requestSelectedUsbPermission() {
@@ -400,6 +452,7 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
         }
         val portIndex = snapshot.selectedUsbPortIndex
         val app = getApplication<Application>()
+        HyperFlowDebugLog.add("USB", "Status check started (port=$portIndex)")
         activeUsbDeviceId = selectedUsb.device.deviceId
 
         provisioningJob = viewModelScope.launch {
@@ -417,8 +470,17 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
                     device = selectedUsb.device,
                     portIndex = portIndex,
                 ) { stage ->
+                    HyperFlowDebugLog.add("USB", "Status check stage: $stage")
                     _uiState.update { it.copy(stageMessage = stage) }
                 }
+                HyperFlowDebugLog.add(
+                    "USB",
+                    "Status check succeeded: wifi=${status.wifiState.wireCode}, provisioned=${status.provisioned}, " +
+                        "backendAuthenticated=${status.backendAuthenticated}, timeSynced=${status.timeSynced}, " +
+                        "telemetry=${status.telemetryState}, telemetryHttp=${status.lastTelemetryHttpStatus}, " +
+                        "sslErr=${status.lastSslErrorCode}, checks=${status.telemetryChecks}, attempts=${status.telemetryAttempts}, wifiRaw=${status.wifiRawStatus}, " +
+                        "rssi=${status.rssi ?: "unknown"}, firmware=${status.firmwareVersion}",
+                )
                 _uiState.update {
                     it.copy(
                         espWifiStatus = status,
@@ -430,6 +492,7 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (t: Throwable) {
+                HyperFlowDebugLog.add("USB", "Status check failed (${t.javaClass.simpleName}): ${t.message ?: "no detail"}")
                 _uiState.update {
                     it.copy(
                         step = ProvisioningStep.FAILED,
@@ -450,8 +513,7 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun startUsbWifiUpdate(cloudVm: CloudViewModel, expectedDeviceId: String?) {
         if (provisioningJob?.isActive == true) return
-        scanJob?.cancel()
-        scanJob = null
+        cancelScan()
         permissionJob?.cancel()
         permissionJob = null
 
@@ -481,6 +543,7 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
 
         activeUsbDeviceId = selectedUsb.device.deviceId
         provisioningJob = viewModelScope.launch {
+            var boardDeviceId: String? = null
             _uiState.update {
                 it.copy(
                     isScanningWifi = false,
@@ -500,11 +563,36 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
 
+                setStep(ProvisioningStep.CHECKING_WIFI_STATUS)
+                val boardStatus = queryEspWifiStatusOverUsb(
+                    context = app,
+                    device = selectedUsb.device,
+                    portIndex = portIndex,
+                ) { stage ->
+                    HyperFlowDebugLog.add("USB", "Wi-Fi update preflight: $stage")
+                    _uiState.update { it.copy(stageMessage = stage) }
+                }
+                if (!boardStatus.provisioned || boardStatus.deviceId.isBlank()) {
+                    error("The connected ESP8266 is not provisioned. Use First-Time Setup over USB before updating Wi-Fi.")
+                }
+                boardDeviceId = boardStatus.deviceId
+                val selectedMatchesBoard = expectedDeviceId == boardDeviceId
+                HyperFlowDebugLog.add(
+                    "Wi-Fi update",
+                    "USB board identity verified (deviceId=$boardDeviceId, selectedCloudIdMatched=$selectedMatchesBoard)",
+                )
+                if (cloudVm.devices.value.any { it.id == boardDeviceId && !it.revoked }) {
+                    cloudVm.selectDevice(boardDeviceId!!)
+                }
+                _uiState.update { it.copy(espWifiStatus = boardStatus) }
+
                 setStep(ProvisioningStep.UPDATING_WIFI)
                 val input = WifiUpdateInput(
                     ssid = ssid,
                     password = password,
-                    expectedDeviceId = expectedDeviceId,
+                    // The board is authoritative. Never reject a physical USB update because a
+                    // different controller happened to be selected in the cloud device picker.
+                    expectedDeviceId = boardDeviceId,
                 )
                 val ack = updateWifiOverUsb(
                     context = app,
@@ -529,7 +617,7 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
                 activeUsbDeviceId = null
                 _uiState.update { it.copy(lastFirmwareAck = ack, espWifiStatus = null) }
 
-                val trackDeviceId = expectedDeviceId ?: cloudVm.selectedDeviceId.value
+                val trackDeviceId = boardDeviceId
                 if (!trackDeviceId.isNullOrBlank() && cloudVm.state.value == CloudState.CONNECTED) {
                     val heartbeatAfter = System.currentTimeMillis()
                     awaitLiveHeartbeat(cloudVm, trackDeviceId, heartbeatAfter)
@@ -555,6 +643,7 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (t: Throwable) {
+                HyperFlowDebugLog.add("Wi-Fi update", "USB Wi-Fi update failed (${t.javaClass.simpleName}): ${t.message ?: "no detail"}")
                 _uiState.update {
                     it.copy(
                         step = ProvisioningStep.FAILED,
@@ -572,8 +661,7 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
     fun startUsbProvisioning(cloudVm: CloudViewModel) {
         if (provisioningJob?.isActive == true) return
 
-        scanJob?.cancel()
-        scanJob = null
+        cancelScan()
         permissionJob?.cancel()
         permissionJob = null
 
@@ -612,6 +700,7 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
         val tankConfig = snapshot.savedTankConfig
         val app = getApplication<Application>()
 
+        HyperFlowDebugLog.add("Provisioning", "USB setup started (port=$portIndex)")
         activeUsbDeviceId = selectedUsb.device.deviceId
         provisioningJob = viewModelScope.launch {
             _uiState.update {
@@ -636,6 +725,7 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
 
                 setStep(ProvisioningStep.REGISTERING_DEVICE)
                 val device = registerOrReuse(cloudVm, controllerName)
+                HyperFlowDebugLog.add("Cloud", "Device registration completed; credential prepared for USB transfer")
                 _uiState.update { it.copy(registeredDeviceId = device.id) }
 
                 val input = ProvisioningInput(
@@ -661,6 +751,7 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
                     input = input,
                     portIndex = portIndex,
                 ) { stage ->
+                    HyperFlowDebugLog.add("USB", "Provisioning transport stage: $stage")
                     val nextStep = when {
                         stage.contains("permission", ignoreCase = true) -> ProvisioningStep.REQUESTING_USB_PERMISSION
                         stage.contains("Opening", ignoreCase = true) -> ProvisioningStep.OPENING_USB
@@ -676,7 +767,9 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
                 }
 
                 activeUsbDeviceId = null
+                HyperFlowDebugLog.add("USB", "Firmware acknowledged provisioning; waiting for reboot and cloud heartbeat")
                 _uiState.update { it.copy(lastFirmwareAck = ack, espWifiStatus = null) }
+                cloudVm.selectDevice(device.id)
 
                 val heartbeatAfter = System.currentTimeMillis()
                 awaitLiveHeartbeat(cloudVm, device.id, heartbeatAfter)
@@ -694,11 +787,34 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (t: Throwable) {
+                HyperFlowDebugLog.add("Provisioning", "Setup failed (${t.javaClass.simpleName}): ${t.message ?: "no detail"}")
+                var failureMessage = t.message ?: "USB provisioning failed."
+                if (failureMessage.contains("has not reported online yet", ignoreCase = true)) {
+                    try {
+                        setStep(ProvisioningStep.CHECKING_WIFI_STATUS, "Reading ESP8266 Wi-Fi diagnostics over USB")
+                        val status = queryEspWifiStatusOverUsb(app, selectedUsb.device, portIndex) { stage ->
+                            HyperFlowDebugLog.add("USB", "Automatic post-heartbeat status check: $stage")
+                            _uiState.update { it.copy(stageMessage = stage) }
+                        }
+                        _uiState.update { it.copy(espWifiStatus = status) }
+                        failureMessage = "$failureMessage ${formatPostTimeoutUsbDiagnosis(status)}"
+                        HyperFlowDebugLog.add(
+                            "USB",
+                            "Automatic heartbeat diagnosis: wifi=${status.wifiState.wireCode}, raw=${status.wifiRawStatus}, " +
+                                "disconnectReason=${status.wifiDisconnectReason}, timeSynced=${status.timeSynced}, " +
+                                "telemetryState=${status.telemetryState}, telemetryAttempts=${status.telemetryAttempts}, " +
+                                "telemetryHttp=${status.lastTelemetryHttpStatus}, sslErr=${status.lastSslErrorCode}",
+                        )
+                    } catch (diagnosticFailure: Throwable) {
+                        if (diagnosticFailure is CancellationException) throw diagnosticFailure
+                        HyperFlowDebugLog.add("USB", "Automatic Wi-Fi diagnosis failed (${diagnosticFailure.javaClass.simpleName})")
+                    }
+                }
                 _uiState.update {
                     it.copy(
                         step = ProvisioningStep.FAILED,
                         stageMessage = ProvisioningStep.FAILED.defaultLabel,
-                        errorMessage = t.message ?: "USB provisioning failed.",
+                        errorMessage = failureMessage,
                     )
                 }
             } finally {
@@ -728,8 +844,7 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
-        scanJob?.cancel()
-        scanJob = null
+        cancelScan()
         val controllerName = snapshot.controllerName.trim().ifBlank { "HyperFlow Controller" }
 
         provisioningJob = viewModelScope.launch {
@@ -746,6 +861,10 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
                 _uiState.update { it.copy(registeredDeviceId = device.id) }
 
                 setStep(ProvisioningStep.PAIRING_WIRELESS)
+                HyperFlowDebugLog.add(
+                    "Pairing",
+                    "Opening claim for controller ${esp.chipId} on ${esp.ipAddress} via ${esp.wifiNetwork ?: "bound local interface"}",
+                )
                 val claimStartedAt = System.currentTimeMillis()
                 val accepted = withContext(Dispatchers.IO) {
                     JSONObject(
@@ -754,19 +873,33 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
                             "/claim",
                             "POST",
                             JSONObject().put("deviceId", device.id).put("deviceToken", device.token).toString(),
+                            wifiNetwork = esp.wifiNetwork,
+                            localInterfaceAddress = esp.localInterfaceAddress,
                         ),
                     )
                 }
                 require(accepted.optBoolean("accepted")) {
                     "Controller rejected pairing. Hold its pairing button for 3 seconds and retry."
                 }
+                HyperFlowDebugLog.add("Pairing", "ESP8266 accepted the local claim")
+                cloudVm.selectDevice(device.id)
 
                 awaitLiveHeartbeat(cloudVm, device.id, claimStartedAt)
 
                 val finished = withContext(Dispatchers.IO) {
-                    JSONObject(localDeviceRequest(esp.ipAddress, "/finish", "POST", "{}"))
+                    JSONObject(
+                        localDeviceRequest(
+                            esp.ipAddress,
+                            "/finish",
+                            "POST",
+                            "{}",
+                            wifiNetwork = esp.wifiNetwork,
+                            localInterfaceAddress = esp.localInterfaceAddress,
+                        ),
+                    )
                 }
                 require(finished.optBoolean("accepted")) { "Controller could not finalize setup." }
+                HyperFlowDebugLog.add("Pairing", "ESP8266 finalized pairing after backend heartbeat")
 
                 cloudVm.selectDevice(device.id)
                 rotateSetupKey()
@@ -781,6 +914,7 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (t: Throwable) {
+                HyperFlowDebugLog.add("Pairing", "Wireless pairing failed (${t.javaClass.simpleName}): ${t.message ?: "no detail"}")
                 _uiState.update {
                     it.copy(
                         step = ProvisioningStep.FAILED,
@@ -810,6 +944,7 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun setStep(step: ProvisioningStep, customMessage: String? = null) {
+        HyperFlowDebugLog.add("Provisioning", "Stage ${step.name}")
         _uiState.update {
             it.copy(
                 step = step,
@@ -819,14 +954,22 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun registerOrReuse(cloudVm: CloudViewModel, controllerName: String): DeviceProvisioning {
-        pendingProvisioning?.let { return it }
-        return cloudVm.registerDeviceAwait(controllerName, setupKey).also { pendingProvisioning = it }
+        pendingProvisioning?.let {
+            HyperFlowDebugLog.add("Cloud", "Reusing pending device registration (deviceId=${it.id})")
+            return it
+        }
+        HyperFlowDebugLog.add("Cloud", "Requesting authenticated device registration")
+        return cloudVm.registerDeviceAwait(controllerName, setupKey).also {
+            pendingProvisioning = it
+            HyperFlowDebugLog.add("Cloud", "Authenticated device registration response received")
+        }
     }
 
     private suspend fun awaitLiveHeartbeat(cloudVm: CloudViewModel, deviceId: String, afterMs: Long) {
         setStep(ProvisioningStep.WAITING_HEARTBEAT)
         val deadline = System.currentTimeMillis() + HEARTBEAT_WAIT_WINDOW_MS
         var tick = 0
+        HyperFlowDebugLog.add("Cloud", "Waiting up to ${HEARTBEAT_WAIT_WINDOW_MS / 1_000}s for the first device heartbeat")
         while (System.currentTimeMillis() < deadline) {
             val now = System.currentTimeMillis()
             val fromList = cloudVm.devices.value.firstOrNull { it.id == deviceId }?.lastSeenMs
@@ -834,14 +977,38 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
             val fromStatus = status?.updatedAtMs ?: status?.timestampMs
             val latestSeen = listOfNotNull(fromList, fromStatus).maxOrNull()
             if (latestSeen != null && latestSeen >= afterMs - 3_000L && isRecentHeartbeat(latestSeen, now, HEARTBEAT_TIMEOUT_MS)) {
+                HyperFlowDebugLog.add("Cloud", "Fresh hardware heartbeat observed (ageMs=${now - latestSeen})")
                 return
             }
             if (tick > 0 && tick % STATUS_POLL_INTERVAL_TICKS == 0) {
-                runCatching { cloudVm.refreshDeviceStatusAwait(deviceId) }
+                try {
+                    val response = JSONObject(cloudVm.refreshDeviceStatusAwait(deviceId))
+                    val backendStatus = response.optJSONObject("status")
+                    val backendSource = backendStatus?.optString("dataSource")?.ifBlank { null }
+                    val backendTimestamp = backendStatus?.optLong("timestamp")?.takeIf { it > 0L }
+                    HyperFlowDebugLog.add(
+                        "Cloud",
+                        "Backend status at ${tick}s: telemetry=${backendSource ?: "none"}, timestampMs=${backendTimestamp ?: "none"}, " +
+                            "firestoreLastSeen=${fromList != null}, selectedStatusBeforePoll=${status != null}",
+                    )
+                    if (isFreshHardwareHeartbeat(backendSource, backendTimestamp, afterMs, now, HEARTBEAT_TIMEOUT_MS)) {
+                        HyperFlowDebugLog.add("Cloud", "Fresh hardware telemetry confirmed by backend status (ageMs=${now - backendTimestamp!!})")
+                        return
+                    }
+                } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
+                    HyperFlowDebugLog.add("Cloud", "Status refresh failed at ${tick}s (${t.javaClass.simpleName})")
+                }
             }
             tick++
+            if (tick % 15 == 0) {
+                val listAge = fromList?.let { now - it }
+                val statusAge = fromStatus?.let { now - it }
+                HyperFlowDebugLog.add("Cloud", "Heartbeat pending at ${tick}s (listAgeMs=$listAge, statusAgeMs=$statusAge)")
+            }
             delay(1_000L)
         }
+        HyperFlowDebugLog.add("Cloud", "No fresh heartbeat arrived within ${HEARTBEAT_WAIT_WINDOW_MS / 1_000}s")
         error("Configuration was saved on the ESP8266, but the device has not reported online yet. Confirm your Wi-Fi is 2.4 GHz with the correct password, or tap 'Check ESP8266 Status Over USB' to inspect the board's exact Wi-Fi state.")
     }
 
@@ -853,7 +1020,7 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
-        scanJob?.cancel()
+        cancelScan()
         permissionJob?.cancel()
         provisioningJob?.cancel()
         runCatching { getApplication<Application>().unregisterReceiver(usbReceiver) }
