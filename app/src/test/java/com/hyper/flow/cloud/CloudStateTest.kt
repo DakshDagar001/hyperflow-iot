@@ -18,7 +18,7 @@ class CloudStateTest {
     }
 
     @Test fun backendOperationsRequireAConfiguredBaseUrl() = runBlocking {
-        val client = BackendApiClient { error("No token should be requested without a backend URL") }
+        val client = BackendApiClient(baseUrl = "") { error("No token should be requested without a backend URL") }
         try {
             client.deviceStatus("tank-1")
             throw AssertionError("Expected missing backend URL to fail")

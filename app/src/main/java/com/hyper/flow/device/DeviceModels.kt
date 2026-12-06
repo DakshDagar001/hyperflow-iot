@@ -27,7 +27,7 @@ data class TankConfig(
     val heightCm: Float = 30f,
     val widthCm: Float = 100f,
     val lengthCm: Float = 100f,
-    val diameterCm: Float = 0f,
+    val diameterCm: Float = 100f,
     val sensorMountingDistanceCm: Float = 5f,
     val calibrationEmptyCm: Float = 35f,
     val calibrationFullCm: Float = 5f,
@@ -80,10 +80,10 @@ data class DeviceState(
         name = deviceName, connected = connected, lastCommunicationMs = lastUpdateMs,
         sensorOk = sensorOk, firmwareVersion = if (simulated) "SIM 1.0.0" else "Unknown"
     )
-    val litres: Float? get() = config.capacityLitres?.let { it * levelPct / 100f }
-    val emptyLitres: Float? get() = config.capacityLitres?.let { it - (litres ?: 0f) }
-    val waterCm: Float get() = config.heightCm * levelPct / 100f
-    val sensorDistanceCm: Float get() = config.sensorMountingDistanceCm + config.heightCm - waterCm
+    val waterCm: Float get() = if (levelPct.isFinite()) (config.heightCm * levelPct / 100f).coerceIn(0f, config.heightCm.coerceAtLeast(0f)) else Float.NaN
+    val litres: Float? get() = TankCalculations.volumeLitres(config, waterCm)
+    val emptyLitres: Float? get() = TankCalculations.remainingCapacityLitres(config, waterCm)
+    val sensorDistanceCm: Float get() = config.calibrationEmptyCm - waterCm
 
     val band: LevelBand
         get() = when {

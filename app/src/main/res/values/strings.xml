@@ -8,9 +8,4 @@
     <string name="nav_tank">Tank</string>
     <string name="nav_alerts">Alerts</string>
     <string name="nav_settings">Settings</string>
-
-    <!-- Common labels -->
-    <string name="action_back">Back</string>
-    <string name="action_switch_theme">Switch appearance theme</string>
-    <string name="demo_mode_label">Demonstration Data</string>
 </resources>

@@ -8,7 +8,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** User-facing API operations use Firebase ID tokens; device credentials never enter this client. */
-class BackendApiClient(private val tokenProvider: suspend (forceRefresh: Boolean) -> String?) {
+class BackendApiClient(
+    private val baseUrl: String = BuildConfig.BACKEND_BASE_URL,
+    private val tokenProvider: suspend (forceRefresh: Boolean) -> String?,
+) {
     suspend fun deviceStatus(deviceId: String): String = request("/v1/devices/${safeDeviceId(deviceId)}/status")
 
     /** Returns the server response; HTTP acceptance is not a pump execution confirmation. */
@@ -41,7 +44,7 @@ class BackendApiClient(private val tokenProvider: suspend (forceRefresh: Boolean
     }
 
     private suspend fun request(path: String, method: String = "GET", body: String? = null, idempotencyKey: String? = null): String {
-        val base = BuildConfig.BACKEND_BASE_URL.trimEnd('/')
+        val base = baseUrl.trimEnd('/')
         require(base.isNotBlank()) { "Backend URL is not configured" }
         val url = URL("$base$path")
         require(url.protocol == "https" || (BuildConfig.DEBUG && url.host in setOf("10.0.2.2", "localhost"))) { "Backend requests require HTTPS" }

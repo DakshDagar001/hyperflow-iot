@@ -118,11 +118,15 @@ fun AlertsScreen(
     val severityFilter by vm.severity.collectAsState()
     val demoUnread by vm.unreadCount.collectAsState()
 
-    val isDemo = demoState.simulated
     val activeDevices = remember(cloudDevices) { cloudDevices.filterNot { it.revoked } }
     val selectedDevice = remember(activeDevices, selectedDeviceId) {
         activeDevices.firstOrNull { it.id == selectedDeviceId }
     }
+    val hasLiveEspData = selectedDevice != null &&
+        hardwareStatus != null &&
+        cloudState == CloudState.CONNECTED &&
+        hardwareStatus?.updatedAtMs?.let { System.currentTimeMillis() - it < 60_000L } == true
+    val isDemo = demoState.simulated && !hasLiveEspData
     val isLoadingCloud = !isDemo && selectedDevice == null &&
         (cloudState == CloudState.CONNECTING || cloudState == CloudState.SYNCING)
 

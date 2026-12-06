@@ -29,7 +29,6 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         LegacyDatabaseCleanup.runOnce(applicationContext)
         val prefs = AppPrefs(applicationContext)
         lifecycleScope.launch {

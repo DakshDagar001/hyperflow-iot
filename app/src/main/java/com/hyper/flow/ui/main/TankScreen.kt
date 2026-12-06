@@ -1,10 +1,13 @@
 package com.hyper.flow.ui.main
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -32,12 +35,16 @@ import androidx.compose.material.icons.outlined.Straighten
 import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -51,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -59,16 +67,15 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.hyper.flow.cloud.CloudState
 import com.hyper.flow.cloud.CloudViewModel
 import com.hyper.flow.data.ThresholdValidator
 import com.hyper.flow.device.MeasurementUnits
 import com.hyper.flow.device.SimulatedDevice
 import com.hyper.flow.device.TankCalculations
-import com.hyper.flow.device.TankConfig
 import com.hyper.flow.device.TankShape
 import com.hyper.flow.ui.dashboard.Metric
 import com.hyper.flow.ui.dashboard.pressScale
@@ -82,14 +89,17 @@ import com.hyper.flow.ui.theme.HyperFlowSpacing
 import com.hyper.flow.ui.theme.HyperFlowTheme
 import com.hyper.flow.ui.theme.JetBrainsMonoFamily
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private fun formatInputNumber(cm: Float, imperial: Boolean): String {
+    if (!cm.isFinite() || cm <= 0f) return ""
     val display = if (imperial) cm / 2.54f else cm
     val rounded = (display * 10f).roundToInt() / 10f
     return if (rounded % 1f == 0f) rounded.toInt().toString() else "%.1f".format(rounded)
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TankScreen(
     onEdit: () -> Unit = {},
@@ -99,7 +109,20 @@ fun TankScreen(
     val colors = HyperFlowTheme.colors
     val config by settingsVm.config.collectAsState()
     val demo by SimulatedDevice.state.collectAsState()
+    val cloudState by cloudVm.state.collectAsState()
+    val cloudDevices by cloudVm.devices.collectAsState()
+    val selectedDeviceId by cloudVm.selectedDeviceId.collectAsState()
     val status by cloudVm.selectedStatus.collectAsState()
+
+    val activeDevices = remember(cloudDevices) { cloudDevices.filterNot { it.revoked } }
+    val selectedDevice = remember(activeDevices, selectedDeviceId) {
+        activeDevices.firstOrNull { it.id == selectedDeviceId }
+    }
+    val hasLiveEspData = selectedDevice != null &&
+        status != null &&
+        cloudState == CloudState.CONNECTED &&
+        status?.updatedAtMs?.let { System.currentTimeMillis() - it < 60_000L } == true
+    val usingDemo = demo.simulated && !hasLiveEspData
 
     val isImperial = config.measurementUnits == MeasurementUnits.IMPERIAL
     val distanceUnit = if (isImperial) "in" else "cm"
@@ -107,8 +130,13 @@ fun TankScreen(
     val toCmFactor = if (isImperial) 2.54f else 1f
 
     var tankName by remember(config) { mutableStateOf(config.name) }
+    var selectedShape by remember(config) { mutableStateOf(config.shape) }
     var lengthText by remember(config) { mutableStateOf(formatInputNumber(config.lengthCm, isImperial)) }
     var widthText by remember(config) { mutableStateOf(formatInputNumber(config.widthCm, isImperial)) }
+    var diameterText by remember(config) {
+        val seedCm = if (config.diameterCm > 0f) config.diameterCm else 100f
+        mutableStateOf(formatInputNumber(seedCm, isImperial))
+    }
     var heightText by remember(config) { mutableStateOf(formatInputNumber(config.heightCm, isImperial)) }
     var mountText by remember(config) { mutableStateOf(formatInputNumber(config.sensorMountingDistanceCm, isImperial)) }
     var emptyCalText by remember(config) { mutableStateOf(formatInputNumber(config.calibrationEmptyCm, isImperial)) }
@@ -120,6 +148,7 @@ fun TankScreen(
 
     val parsedLengthCm = (lengthText.toFloatOrNull() ?: 0f) * toCmFactor
     val parsedWidthCm = (widthText.toFloatOrNull() ?: 0f) * toCmFactor
+    val parsedDiameterCm = (diameterText.toFloatOrNull() ?: 0f) * toCmFactor
     val parsedHeightCm = (heightText.toFloatOrNull() ?: 0f) * toCmFactor
     val parsedMountCm = (mountText.toFloatOrNull() ?: -1f) * toCmFactor
     val parsedEmptyCalCm = (emptyCalText.toFloatOrNull() ?: -1f) * toCmFactor
@@ -128,8 +157,10 @@ fun TankScreen(
     val draftConfig = remember(
         config,
         tankName,
+        selectedShape,
         parsedLengthCm,
         parsedWidthCm,
+        parsedDiameterCm,
         parsedHeightCm,
         parsedMountCm,
         parsedEmptyCalCm,
@@ -137,9 +168,10 @@ fun TankScreen(
     ) {
         val temp = config.copy(
             name = tankName.trim(),
-            shape = TankShape.RECTANGULAR,
+            shape = selectedShape,
             lengthCm = parsedLengthCm,
             widthCm = parsedWidthCm,
+            diameterCm = parsedDiameterCm,
             heightCm = parsedHeightCm,
             sensorMountingDistanceCm = parsedMountCm,
             calibrationEmptyCm = parsedEmptyCalCm,
@@ -150,16 +182,18 @@ fun TankScreen(
     }
 
     val validationErrors = remember(draftConfig) { ThresholdValidator.validate(draftConfig) }
-    val tankFieldKeys = setOf("name", "lengthCm", "widthCm", "heightCm", "sensorMountingDistanceCm", "calibration")
+    val tankFieldKeys = setOf("name", "lengthCm", "widthCm", "diameterCm", "heightCm", "sensorMountingDistanceCm", "calibration")
     val relevantErrors = remember(validationErrors) { validationErrors.filterKeys { it in tankFieldKeys } }
     val hasChanges = remember(draftConfig, config) {
         draftConfig.name != config.name ||
-            kotlin.math.abs(draftConfig.lengthCm - config.lengthCm) > 0.05f ||
-            kotlin.math.abs(draftConfig.widthCm - config.widthCm) > 0.05f ||
-            kotlin.math.abs(draftConfig.heightCm - config.heightCm) > 0.05f ||
-            kotlin.math.abs(draftConfig.sensorMountingDistanceCm - config.sensorMountingDistanceCm) > 0.05f ||
-            kotlin.math.abs(draftConfig.calibrationEmptyCm - config.calibrationEmptyCm) > 0.05f ||
-            kotlin.math.abs(draftConfig.calibrationFullCm - config.calibrationFullCm) > 0.05f
+            draftConfig.shape != config.shape ||
+            abs(draftConfig.lengthCm - config.lengthCm) > 0.05f ||
+            abs(draftConfig.widthCm - config.widthCm) > 0.05f ||
+            abs(draftConfig.diameterCm - config.diameterCm) > 0.05f ||
+            abs(draftConfig.heightCm - config.heightCm) > 0.05f ||
+            abs(draftConfig.sensorMountingDistanceCm - config.sensorMountingDistanceCm) > 0.05f ||
+            abs(draftConfig.calibrationEmptyCm - config.calibrationEmptyCm) > 0.05f ||
+            abs(draftConfig.calibrationFullCm - config.calibrationFullCm) > 0.05f
     }
 
     LaunchedEffect(justSaved) {
@@ -169,21 +203,40 @@ fun TankScreen(
         }
     }
 
-    val previewCapacityL = draftConfig.capacityLitres
-    val liveLevelPct = when {
-        demo.simulated && demo.sensorOk && demo.levelPct.isFinite() -> demo.levelPct
-        !demo.simulated && status?.ultrasonicStatus == "OK" -> status?.levelPct?.toFloat()
+    // Geometry- and height-based volume computation (never capacity * percentage)
+    val previewCapacityL = TankCalculations.capacityLitres(draftConfig)
+    val liveWaterHeightCm: Float? = when {
+        hasLiveEspData && status?.ultrasonicStatus == "OK" -> {
+            val rawDistance = status?.distanceCm?.toFloat()
+            if (rawDistance != null) {
+                TankCalculations.waterHeightFromSensorCm(
+                    sensorDistanceCm = rawDistance,
+                    emptyReferenceCm = draftConfig.calibrationEmptyCm,
+                    tankHeightCm = draftConfig.heightCm,
+                )
+            } else {
+                status?.levelPct?.toFloat()?.let { pct ->
+                    (draftConfig.heightCm * pct.coerceIn(0f, 100f) / 100f)
+                }
+            }
+        }
+        usingDemo && demo.sensorOk && demo.levelPct.isFinite() -> {
+            TankCalculations.waterHeightFromSensorCm(
+                sensorDistanceCm = demo.sensorDistanceCm,
+                emptyReferenceCm = draftConfig.calibrationEmptyCm,
+                tankHeightCm = draftConfig.heightCm,
+            )
+        }
         else -> null
     }
-    val currentVolumeL = if (previewCapacityL != null && liveLevelPct != null) {
-        previewCapacityL * (liveLevelPct.coerceIn(0f, 100f) / 100f)
-    } else {
-        null
+    val liveLevelPct: Float? = liveWaterHeightCm?.let { h ->
+        TankCalculations.percentage(h, draftConfig.heightCm)
     }
-    val remainingVolumeL = if (previewCapacityL != null && currentVolumeL != null) {
-        (previewCapacityL - currentVolumeL).coerceAtLeast(0f)
-    } else {
-        null
+    val currentVolumeL: Float? = liveWaterHeightCm?.let { h ->
+        TankCalculations.volumeLitres(draftConfig, h)
+    }
+    val remainingVolumeL: Float? = liveWaterHeightCm?.let { h ->
+        TankCalculations.remainingCapacityLitres(draftConfig, h)
     }
 
     fun formatVol(litres: Float?): String {
@@ -209,17 +262,17 @@ fun TankScreen(
                 style = MaterialTheme.typography.headlineMedium,
             )
             Text(
-                text = "Rectangular tank dimensions and live capacity calculation",
+                text = "Select tank shape, internal dimensions, and ultrasonic sensor calibration",
                 color = colors.textMuted,
                 style = MaterialTheme.typography.bodySmall,
             )
         }
 
-        if (demo.simulated) {
+        if (usingDemo) {
             HfDemoModeBanner(label = "Demo Mode · Local simulation — no external signals sent")
         }
 
-        // Live Capacity & Rectangular Tank Schematic Card
+        // Live Capacity & Shape-Matched Tank Schematic Card
         HfSurfaceCard(
             modifier = Modifier
                 .fillMaxWidth()
@@ -231,14 +284,20 @@ fun TankScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = tankName.ifBlank { "Rectangular Tank" },
+                        text = tankName.ifBlank {
+                            if (selectedShape == TankShape.CYLINDRICAL) "Cylindrical Tank" else "Rectangular Tank"
+                        },
                         color = colors.textPrimary,
                         style = MaterialTheme.typography.titleLarge,
                     )
                     Text(
-                        text = "Rectangular geometry",
+                        text = if (selectedShape == TankShape.CYLINDRICAL) {
+                            "Cylindrical · Vertical axis (internal)"
+                        } else {
+                            "Rectangular · Internal dimensions"
+                        },
                         color = colors.textMuted,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -252,19 +311,26 @@ fun TankScreen(
 
             Spacer(Modifier.height(14.dp))
 
-            RectangularBlueprintCanvas(
-                fillFraction = (liveLevelPct ?: 60f).coerceIn(0f, 100f) / 100f,
-                hasLiveReading = liveLevelPct != null,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(148.dp),
-            )
+            Crossfade(targetState = selectedShape, label = "tank_blueprint_shape") { shape ->
+                TankBlueprintCanvas(
+                    shape = shape,
+                    fillFraction = (liveLevelPct ?: 60f).coerceIn(0f, 100f) / 100f,
+                    hasLiveReading = liveLevelPct != null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(154.dp),
+                )
+            }
 
             Spacer(Modifier.height(10.dp))
 
-            // Dimension summary line
+            val dimSummary = if (selectedShape == TankShape.CYLINDRICAL) {
+                "Internal Ø ${diameterText.ifBlank { "—" }} × H ${heightText.ifBlank { "—" }} $distanceUnit"
+            } else {
+                "L ${lengthText.ifBlank { "—" }} × W ${widthText.ifBlank { "—" }} × H ${heightText.ifBlank { "—" }} $distanceUnit"
+            }
             Text(
-                text = "L ${lengthText.ifBlank { "—" }} × W ${widthText.ifBlank { "—" }} × H ${heightText.ifBlank { "—" }} $distanceUnit",
+                text = dimSummary,
                 color = colors.textMuted,
                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
                 modifier = Modifier.align(Alignment.CenterHorizontally),
@@ -282,7 +348,7 @@ fun TankScreen(
                     Metric(label = "Total Capacity", value = formatVol(previewCapacityL), emphasis = true)
                 }
                 Box(Modifier.weight(1f)) {
-                    Metric(label = "Current Volume", value = formatVol(currentVolumeL))
+                    Metric(label = "Water Volume", value = formatVol(currentVolumeL))
                 }
                 Box(Modifier.weight(1f)) {
                     Metric(label = "Remaining", value = formatVol(remainingVolumeL))
@@ -290,14 +356,47 @@ fun TankScreen(
             }
         }
 
-        // Rectangular Tank Dimensions Editor
+        // Tank Shape & Internal Dimensions Editor
         HfSurfaceCard(
             modifier = Modifier.fillMaxWidth().staggerIn(1),
         ) {
             HfSectionHeader(
-                title = "Dimensions",
-                subtitle = "Enter internal rectangular measurements in $distanceUnit",
+                title = "Tank Shape & Dimensions",
+                subtitle = "Enter internal measurements in $distanceUnit (not external walls)",
             )
+            Spacer(Modifier.height(12.dp))
+
+            // Tank Shape Selector (Rectangular / Cylindrical)
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                TankShape.entries.forEachIndexed { index, shape ->
+                    val selected = selectedShape == shape
+                    SegmentedButton(
+                        selected = selected,
+                        onClick = {
+                            selectedShape = shape
+                            showValidation = true
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = index, count = TankShape.entries.size),
+                        colors = SegmentedButtonDefaults.colors(
+                            activeContainerColor = colors.primaryContainer,
+                            activeContentColor = colors.primary,
+                            inactiveContainerColor = colors.surfaceElevated.copy(alpha = 0.35f),
+                            inactiveContentColor = colors.textMuted,
+                            activeBorderColor = colors.primary,
+                            inactiveBorderColor = colors.border,
+                        ),
+                        modifier = Modifier.testTag(
+                            if (shape == TankShape.RECTANGULAR) "tank_shape_rectangular" else "tank_shape_cylindrical",
+                        ),
+                    ) {
+                        Text(
+                            text = if (shape == TankShape.RECTANGULAR) "Rectangular" else "Cylindrical",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+            }
+
             Spacer(Modifier.height(12.dp))
 
             TankDimensionField(
@@ -310,33 +409,51 @@ fun TankScreen(
             )
             Spacer(Modifier.height(10.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TankDimensionField(
-                    label = "Length ($distanceUnit)",
-                    value = lengthText,
-                    onValueChange = { lengthText = it; showValidation = true },
-                    error = if (showValidation) relevantErrors["lengthCm"] else null,
-                    modifier = Modifier.weight(1f),
-                    testTag = "tank_length_input",
-                )
-                TankDimensionField(
-                    label = "Width ($distanceUnit)",
-                    value = widthText,
-                    onValueChange = { widthText = it; showValidation = true },
-                    error = if (showValidation) relevantErrors["widthCm"] else null,
-                    modifier = Modifier.weight(1f),
-                    testTag = "tank_width_input",
-                )
-            }
-            Spacer(Modifier.height(10.dp))
+            AnimatedContent(
+                targetState = selectedShape,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "tank_shape_inputs",
+            ) { shape ->
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (shape == TankShape.RECTANGULAR) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            TankDimensionField(
+                                label = "Length ($distanceUnit)",
+                                value = lengthText,
+                                onValueChange = { lengthText = it; showValidation = true },
+                                error = if (showValidation) relevantErrors["lengthCm"] else null,
+                                modifier = Modifier.weight(1f),
+                                testTag = "tank_length_input",
+                            )
+                            TankDimensionField(
+                                label = "Width ($distanceUnit)",
+                                value = widthText,
+                                onValueChange = { widthText = it; showValidation = true },
+                                error = if (showValidation) relevantErrors["widthCm"] else null,
+                                modifier = Modifier.weight(1f),
+                                testTag = "tank_width_input",
+                            )
+                        }
+                    } else {
+                        TankDimensionField(
+                            label = "Internal Diameter ($distanceUnit)",
+                            value = diameterText,
+                            onValueChange = { diameterText = it; showValidation = true },
+                            error = if (showValidation) relevantErrors["diameterCm"] else null,
+                            helperText = "Measure inside diameter across the circular tank interior",
+                            testTag = "tank_diameter_input",
+                        )
+                    }
 
-            TankDimensionField(
-                label = "Usable Water Height ($distanceUnit)",
-                value = heightText,
-                onValueChange = { heightText = it; showValidation = true },
-                error = if (showValidation) relevantErrors["heightCm"] else null,
-                testTag = "tank_height_input",
-            )
+                    TankDimensionField(
+                        label = "Usable Water Height ($distanceUnit)",
+                        value = heightText,
+                        onValueChange = { heightText = it; showValidation = true },
+                        error = if (showValidation) relevantErrors["heightCm"] else null,
+                        testTag = "tank_height_input",
+                    )
+                }
+            }
         }
 
         // Ultrasonic Sensor Calibration Card (Collapsible for uncluttered default view)
@@ -398,7 +515,7 @@ fun TankScreen(
                 ) {
                     HorizontalDivider(color = colors.border)
                     Text(
-                        text = "Measure from the ultrasonic sensor face to the water surface at empty (0%) and full (100%) levels.",
+                        text = "Sensor is mounted above the water surface. Water height is calculated as Empty Reference Distance minus the live ultrasonic distance.",
                         color = colors.textMuted,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -467,8 +584,10 @@ fun TankScreen(
             OutlinedButton(
                 onClick = {
                     tankName = config.name
+                    selectedShape = config.shape
                     lengthText = formatInputNumber(config.lengthCm, isImperial)
                     widthText = formatInputNumber(config.widthCm, isImperial)
+                    diameterText = formatInputNumber(if (config.diameterCm > 0f) config.diameterCm else 100f, isImperial)
                     heightText = formatInputNumber(config.heightCm, isImperial)
                     mountText = formatInputNumber(config.sensorMountingDistanceCm, isImperial)
                     emptyCalText = formatInputNumber(config.calibrationEmptyCm, isImperial)
@@ -499,7 +618,7 @@ fun TankScreen(
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    text = "Rectangular tank dimensions saved",
+                    text = "${if (selectedShape == TankShape.CYLINDRICAL) "Cylindrical" else "Rectangular"} tank configuration saved",
                     color = colors.success,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -517,6 +636,7 @@ private fun TankDimensionField(
     onValueChange: (String) -> Unit,
     error: String?,
     modifier: Modifier = Modifier,
+    helperText: String? = null,
     keyboardType: KeyboardType = KeyboardType.Decimal,
     testTag: String,
 ) {
@@ -527,7 +647,11 @@ private fun TankDimensionField(
         label = { Text(label) },
         singleLine = true,
         isError = error != null,
-        supportingText = error?.let { { Text(it, color = colors.danger) } },
+        supportingText = when {
+            error != null -> ({ Text(error, color = colors.danger) })
+            helperText != null -> ({ Text(helperText, color = colors.textMuted) })
+            else -> null
+        },
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
         shape = RoundedCornerShape(14.dp),
         colors = OutlinedTextFieldDefaults.colors(
@@ -543,6 +667,151 @@ private fun TankDimensionField(
         ),
         modifier = modifier.fillMaxWidth().testTag(testTag),
     )
+}
+
+@Composable
+private fun TankBlueprintCanvas(
+    shape: TankShape,
+    fillFraction: Float,
+    hasLiveReading: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    if (shape == TankShape.CYLINDRICAL) {
+        CylindricalBlueprintCanvas(fillFraction = fillFraction, hasLiveReading = hasLiveReading, modifier = modifier)
+    } else {
+        RectangularBlueprintCanvas(fillFraction = fillFraction, hasLiveReading = hasLiveReading, modifier = modifier)
+    }
+}
+
+@Composable
+private fun CylindricalBlueprintCanvas(
+    fillFraction: Float,
+    hasLiveReading: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = HyperFlowTheme.colors
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val cylW = (w * 0.44f).coerceAtMost(156.dp.toPx())
+        val ellipseH = 22.dp.toPx()
+        val halfEllipse = ellipseH / 2f
+        val left = (w - cylW) / 2f
+        val right = left + cylW
+        val topCenterY = halfEllipse + 8.dp.toPx()
+        val bottomCenterY = h - halfEllipse - 8.dp.toPx()
+        val bodyH = (bottomCenterY - topCenterY).coerceAtLeast(24f)
+        val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+
+        // Cylinder interior clipping silhouette
+        val cylBody = Path().apply {
+            moveTo(left, topCenterY)
+            arcTo(
+                rect = Rect(left, topCenterY - halfEllipse, right, topCenterY + halfEllipse),
+                startAngleDegrees = 180f,
+                sweepAngleDegrees = 180f,
+                forceMoveTo = false,
+            )
+            lineTo(right, bottomCenterY)
+            arcTo(
+                rect = Rect(left, bottomCenterY - halfEllipse, right, bottomCenterY + halfEllipse),
+                startAngleDegrees = 0f,
+                sweepAngleDegrees = 180f,
+                forceMoveTo = false,
+            )
+            close()
+        }
+
+        drawPath(cylBody, color = colors.track.copy(alpha = 0.6f))
+
+        // Water column inside vertical cylinder
+        val clampedFill = fillFraction.coerceIn(0f, 1f)
+        val waterCenterY = bottomCenterY - bodyH * clampedFill
+
+        clipPath(cylBody) {
+            if (clampedFill > 0.01f) {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            colors.primary.copy(alpha = if (hasLiveReading) 0.72f else 0.35f),
+                            colors.secondary.copy(alpha = if (hasLiveReading) 0.52f else 0.22f),
+                        ),
+                        startY = waterCenterY,
+                        endY = bottomCenterY + halfEllipse,
+                    ),
+                    topLeft = Offset(left, waterCenterY),
+                    size = Size(cylW, bottomCenterY + halfEllipse - waterCenterY),
+                )
+                // Elliptical water surface meniscus
+                drawOval(
+                    color = colors.primary.copy(alpha = if (hasLiveReading) 0.48f else 0.28f),
+                    topLeft = Offset(left, waterCenterY - halfEllipse),
+                    size = Size(cylW, ellipseH),
+                )
+                drawOval(
+                    color = colors.primary,
+                    topLeft = Offset(left, waterCenterY - halfEllipse),
+                    size = Size(cylW, ellipseH),
+                    style = Stroke(width = 1.6.dp.toPx()),
+                )
+            }
+        }
+
+        // Back dashed arc of bottom rim
+        drawArc(
+            color = colors.border.copy(alpha = 0.6f),
+            startAngle = 180f,
+            sweepAngle = 180f,
+            useCenter = false,
+            topLeft = Offset(left, bottomCenterY - halfEllipse),
+            size = Size(cylW, ellipseH),
+            style = Stroke(width = 1.2.dp.toPx(), pathEffect = dash),
+        )
+
+        // Front solid arc of bottom rim
+        drawArc(
+            color = colors.primary.copy(alpha = 0.75f),
+            startAngle = 0f,
+            sweepAngle = 180f,
+            useCenter = false,
+            topLeft = Offset(left, bottomCenterY - halfEllipse),
+            size = Size(cylW, ellipseH),
+            style = Stroke(width = 2.dp.toPx()),
+        )
+
+        // Vertical cylinder side walls
+        drawLine(colors.primary.copy(alpha = 0.75f), Offset(left, topCenterY), Offset(left, bottomCenterY), 2.dp.toPx())
+        drawLine(colors.primary.copy(alpha = 0.75f), Offset(right, topCenterY), Offset(right, bottomCenterY), 2.dp.toPx())
+
+        // Top elliptical rim
+        drawOval(
+            color = colors.primary.copy(alpha = 0.75f),
+            topLeft = Offset(left, topCenterY - halfEllipse),
+            size = Size(cylW, ellipseH),
+            style = Stroke(width = 2.dp.toPx()),
+        )
+
+        // Internal diameter dimension arrow across top ellipse
+        drawLine(
+            color = colors.textMuted.copy(alpha = 0.65f),
+            start = Offset(left + 6.dp.toPx(), topCenterY),
+            end = Offset(right - 6.dp.toPx(), topCenterY),
+            strokeWidth = 1.2.dp.toPx(),
+            pathEffect = dash,
+        )
+
+        // Top ultrasonic sensor mounted above center axis
+        val sensorX = w / 2f
+        val sensorY = topCenterY - 2.dp.toPx()
+        drawCircle(color = colors.primary, radius = 4.dp.toPx(), center = Offset(sensorX, sensorY))
+        drawLine(
+            color = colors.primary.copy(alpha = 0.5f),
+            start = Offset(sensorX, sensorY + 5.dp.toPx()),
+            end = Offset(sensorX, waterCenterY),
+            strokeWidth = 1.2.dp.toPx(),
+            pathEffect = dash,
+        )
+    }
 }
 
 @Composable

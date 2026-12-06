@@ -82,6 +82,7 @@ import com.hyper.flow.device.PumpMode
 import com.hyper.flow.device.Severity
 import com.hyper.flow.device.TankCalculations
 import com.hyper.flow.device.TankConfig
+import com.hyper.flow.device.TankShape
 import com.hyper.flow.ui.settings.SettingsViewModel
 import com.hyper.flow.ui.theme.HfDemoModeBanner
 import com.hyper.flow.ui.theme.HfEmptyStateCard
@@ -98,6 +99,7 @@ import kotlin.math.roundToInt
 
 private data class DashboardSnapshot(
     val isDemo: Boolean,
+    val tankShape: TankShape,
     val deviceLabel: String,
     val online: Boolean,
     val lastUpdatedLabel: String,
@@ -168,11 +170,19 @@ private fun formatFillDuration(minutes: Int?): String {
 private fun buildDemoSnapshot(s: DeviceState, nowMs: Long): DashboardSnapshot {
     val cfg = s.config
     val calculatedCap = TankCalculations.capacityLitres(cfg) ?: cfg.capacityLitres
-    val validLevel = if (s.sensorOk && s.levelPct.isFinite()) s.levelPct.coerceIn(0f, 100f) else null
-    val currentL = if (validLevel != null && calculatedCap != null) calculatedCap * validLevel / 100f else null
-    val remainingL = if (calculatedCap != null && currentL != null) (calculatedCap - currentL).coerceAtLeast(0f) else null
-    val targetFillL = if (calculatedCap != null && validLevel != null) {
-        ((cfg.pumpOffPct - validLevel).coerceAtLeast(0f) / 100f) * calculatedCap
+    val measuredDistanceCm = if (s.sensorOk && s.sensorDistanceCm.isFinite()) s.sensorDistanceCm else null
+    val waterHeightCm = if (measuredDistanceCm != null) {
+        TankCalculations.waterHeightFromSensorCm(measuredDistanceCm, cfg.calibrationEmptyCm, cfg.heightCm)
+    } else {
+        null
+    }
+    val validLevel = waterHeightCm?.let { TankCalculations.percentage(it, cfg.heightCm) }
+    val currentL = waterHeightCm?.let { TankCalculations.volumeLitres(cfg, it) }
+    val remainingL = waterHeightCm?.let { TankCalculations.remainingCapacityLitres(cfg, it) }
+    val targetFillL = if (currentL != null) {
+        val targetHeightCm = cfg.heightCm * (cfg.pumpOffPct.coerceIn(0, 100) / 100f)
+        val targetVolumeL = TankCalculations.volumeLitres(cfg, targetHeightCm)
+        targetVolumeL?.let { (it - currentL).coerceAtLeast(0f) }
     } else {
         null
     }
@@ -191,6 +201,7 @@ private fun buildDemoSnapshot(s: DeviceState, nowMs: Long): DashboardSnapshot {
 
     return DashboardSnapshot(
         isDemo = true,
+        tankShape = cfg.shape,
         deviceLabel = cfg.name.ifBlank { "Main Tank" },
         online = s.connected,
         lastUpdatedLabel = formatAge(if (s.lastUpdateMs > 0) nowMs - s.lastUpdateMs else null),
@@ -198,8 +209,8 @@ private fun buildDemoSnapshot(s: DeviceState, nowMs: Long): DashboardSnapshot {
         currentLitres = currentL,
         totalCapacityLitres = calculatedCap,
         remainingLitres = remainingL,
-        waterHeightCm = if (validLevel != null) cfg.heightCm * validLevel / 100f else null,
-        sensorDistanceCm = if (validLevel != null) s.sensorDistanceCm else null,
+        waterHeightCm = waterHeightCm,
+        sensorDistanceCm = measuredDistanceCm,
         sensorOk = s.sensorOk,
         pumpOn = s.pumpOn,
         pumpMalfunction = !s.sensorOk,
@@ -239,11 +250,28 @@ private fun buildHardwareSnapshot(
     val ageMs = status?.updatedAtMs?.let { (nowMs - it).coerceAtLeast(0L) }
     val online = ageMs != null && ageMs < 20_000L && cloudState == CloudState.CONNECTED
     val sensorOk = status?.ultrasonicStatus == "OK"
-    val levelPct = if (sensorOk) status?.levelPct?.toFloat()?.coerceIn(0f, 100f) else null
+    val measuredDistanceCm = status?.distanceCm?.toFloat()
+    val waterHeightCm: Float? = if (sensorOk) {
+        if (measuredDistanceCm != null) {
+            TankCalculations.waterHeightFromSensorCm(
+                sensorDistanceCm = measuredDistanceCm,
+                emptyReferenceCm = cfg.calibrationEmptyCm,
+                tankHeightCm = cfg.heightCm,
+            )
+        } else {
+            status?.levelPct?.toFloat()?.let { pct ->
+                (cfg.heightCm * pct.coerceIn(0f, 100f) / 100f)
+            }
+        }
+    } else {
+        null
+    }
+    val levelPct = waterHeightCm?.let { TankCalculations.percentage(it, cfg.heightCm) }
     val calculatedCap = TankCalculations.capacityLitres(cfg) ?: cfg.capacityLitres
-    val currentL = status?.volumeLitres?.toFloat()
-        ?: if (levelPct != null && calculatedCap != null) calculatedCap * levelPct / 100f else null
-    val remainingL = if (calculatedCap != null && currentL != null) (calculatedCap - currentL).coerceAtLeast(0f) else null
+    val currentL = waterHeightCm?.let { TankCalculations.volumeLitres(cfg, it) }
+        ?: status?.volumeLitres?.toFloat()
+    val remainingL = waterHeightCm?.let { TankCalculations.remainingCapacityLitres(cfg, it) }
+        ?: if (calculatedCap != null && currentL != null) (calculatedCap - currentL).coerceAtLeast(0f) else null
     val pumpOn = status?.relayOutputState == "ON" || status?.pumpStatus == "ON"
     val faults = status?.faultCodes.orEmpty()
     val pumpMalfunction = faults.any { it.contains("PUMP", ignoreCase = true) || it.contains("RUNTIME", ignoreCase = true) } ||
@@ -292,6 +320,7 @@ private fun buildHardwareSnapshot(
 
     return DashboardSnapshot(
         isDemo = false,
+        tankShape = cfg.shape,
         deviceLabel = device.name,
         online = online,
         lastUpdatedLabel = formatAge(ageMs),
@@ -299,8 +328,8 @@ private fun buildHardwareSnapshot(
         currentLitres = currentL,
         totalCapacityLitres = calculatedCap,
         remainingLitres = remainingL,
-        waterHeightCm = if (levelPct != null) cfg.heightCm * levelPct / 100f else null,
-        sensorDistanceCm = status?.distanceCm?.toFloat(),
+        waterHeightCm = waterHeightCm,
+        sensorDistanceCm = measuredDistanceCm,
         sensorOk = sensorOk,
         pumpOn = pumpOn,
         pumpMalfunction = pumpMalfunction,
@@ -364,7 +393,14 @@ fun HomeScreen(
         }
     }
 
+    val hasLiveEspData = selectedDevice != null &&
+        hardwareStatus != null &&
+        cloudState == CloudState.CONNECTED &&
+        hardwareStatus?.updatedAtMs?.let { nowMs - it < 60_000L } == true
+
+    // Never display simulated readings when real ESP8266 data is available
     val snapshot: DashboardSnapshot? = when {
+        hasLiveEspData -> buildHardwareSnapshot(cloudState, selectedDevice!!, hardwareStatus, config, nowMs)
         demoState.simulated -> buildDemoSnapshot(demoState, nowMs)
         selectedDevice != null -> buildHardwareSnapshot(cloudState, selectedDevice, hardwareStatus, config, nowMs)
         else -> null
@@ -489,9 +525,9 @@ fun HomeScreen(
             }
         }
 
-        // Full-App Demo Mode banner (strictly local simulation — zero external signals)
+        // Full-App Demo Mode banner (only when simulated readings are actually being displayed)
         AnimatedVisibility(
-            visible = demoState.simulated,
+            visible = snapshot?.isDemo == true,
             enter = fadeIn() + expandVertically(),
             exit = fadeOut() + shrinkVertically(),
         ) {
@@ -608,7 +644,8 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        RectangularTankVisual(
+                        TankLevelVisual(
+                            shape = snapshot.tankShape,
                             levelPct = snapshot.levelPct,
                             sensorOk = snapshot.sensorOk,
                             accentColor = levelColor,
@@ -649,11 +686,12 @@ fun HomeScreen(
                                     )
                                 }
                             }
+                            val shapeLabel = if (snapshot.tankShape == TankShape.CYLINDRICAL) "Cylindrical" else "Rectangular"
                             Text(
                                 text = if (snapshot.sensorOk && snapshot.waterHeightCm != null) {
-                                    "Depth ${formatLength(snapshot.waterHeightCm, snapshot.units)} · ${snapshot.lastUpdatedLabel}"
+                                    "$shapeLabel · Depth ${formatLength(snapshot.waterHeightCm, snapshot.units)} · ${snapshot.lastUpdatedLabel}"
                                 } else {
-                                    snapshot.lastUpdatedLabel
+                                    "$shapeLabel · ${snapshot.lastUpdatedLabel}"
                                 },
                                 color = colors.textMuted,
                                 style = MaterialTheme.typography.bodySmall,

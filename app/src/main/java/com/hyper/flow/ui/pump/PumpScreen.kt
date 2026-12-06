@@ -148,7 +148,12 @@ fun PumpScreen(
         }
     }
 
-    val isDemo = demoState.simulated
+    val hasLiveEspData = selectedDevice != null &&
+        hardwareStatus != null &&
+        cloudState == CloudState.CONNECTED &&
+        hardwareStatus?.updatedAtMs?.let { nowMs - it < 60_000L } == true
+
+    val isDemo = demoState.simulated && !hasLiveEspData
     val isLoadingCloud = !isDemo && selectedDevice == null &&
         (cloudState == CloudState.CONNECTING || cloudState == CloudState.SYNCING)
 
