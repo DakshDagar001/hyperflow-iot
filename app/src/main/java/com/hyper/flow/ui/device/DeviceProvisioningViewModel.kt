@@ -204,6 +204,8 @@ class DeviceProvisioningViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 mode = mode,
                 isScanningWifi = false,
+                discoveredDevices = emptyList(),
+                selectedEspChipId = null,
                 errorMessage = null,
                 successMessage = null,
                 step = if (it.step == ProvisioningStep.SCANNING_WIFI || it.step == ProvisioningStep.FAILED) ProvisioningStep.IDLE else it.step,

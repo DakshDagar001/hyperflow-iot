@@ -427,6 +427,49 @@ class ProvisioningStateTest {
         assertNull(ipv4DirectedBroadcast(byteArrayOf(192.toByte(), 168.toByte(), 43), 24))
     }
 
+    @Test fun wifiDiscoveryBuildsBoundedUnicastSubnetProbesAndExcludesSelf() {
+        val slash30 = ipv4SubnetProbeTargets(byteArrayOf(192.toByte(), 168.toByte(), 43, 1), 30)
+        assertEquals(listOf("192.168.43.2"), slash30.map { it.hostAddress })
+
+        val slash24 = ipv4SubnetProbeTargets(byteArrayOf(192.toByte(), 168.toByte(), 43, 1), 24)
+        assertEquals(253, slash24.size)
+        assertFalse(slash24.any { it.hostAddress == "192.168.43.1" || it.hostAddress == "192.168.43.0" || it.hostAddress == "192.168.43.255" })
+
+        // Large LANs (e.g. /16) cap unicast fallback to the local /24 instead of flooding 65k hosts.
+        val slash16 = ipv4SubnetProbeTargets(byteArrayOf(10, 0, 5, 22), 16)
+        assertEquals(253, slash16.size)
+        assertTrue(slash16.all { it.hostAddress!!.startsWith("10.0.5.") })
+        assertFalse(slash16.any { it.hostAddress == "10.0.5.22" })
+    }
+
+    @Test fun wifiDiscoveryRanksHotspotAndStaInterfacesCorrectly() {
+        assertTrue(isWifiInterfaceName("wlan0"))
+        assertTrue(isWifiInterfaceName("wlan1"))
+        assertTrue(isWifiInterfaceName("ap_br_wlan2"))
+        assertTrue(isWifiInterfaceName("swlan0"))
+        assertTrue(isWifiInterfaceName("tether0"))
+        assertFalse(isWifiInterfaceName("p2p0"))
+        assertFalse(isWifiInterfaceName("p2p-wlan0-0"))
+
+        assertTrue(isHotspotInterfaceName("ap0"))
+        assertTrue(isHotspotInterfaceName("ap_br_wlan2"))
+        assertTrue(isHotspotInterfaceName("swlan0"))
+        assertTrue(isHotspotInterfaceName("tether0"))
+        assertFalse(isHotspotInterfaceName("wlan0"))
+
+        // Hotspot mode prioritizes AP interfaces first, then non-STA wlan1, then STA wlan0.
+        val apRank = routePriority("ap0", hasWifiNetwork = false, preferHotspot = true)
+        val wlan1Rank = routePriority("wlan1", hasWifiNetwork = false, preferHotspot = true)
+        val staRank = routePriority("wlan0", hasWifiNetwork = true, preferHotspot = true)
+        assertTrue(apRank < wlan1Rank && wlan1Rank < staRank)
+
+        // Same-Wi-Fi mode prioritizes the active TRANSPORT_WIFI STA network first.
+        val sameWifiSta = routePriority("wlan0", hasWifiNetwork = true, preferHotspot = false)
+        val sameWifiWlan1 = routePriority("wlan1", hasWifiNetwork = false, preferHotspot = false)
+        val sameWifiAp = routePriority("ap0", hasWifiNetwork = false, preferHotspot = false)
+        assertTrue(sameWifiSta < sameWifiWlan1 && sameWifiWlan1 < sameWifiAp)
+    }
+
     @Test fun debugLogsRedactWifiAndDeviceCredentials() {
         HyperFlowDebugLog.clear()
         HyperFlowDebugLog.add(

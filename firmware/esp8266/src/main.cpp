@@ -31,6 +31,7 @@ ESP8266WebServer provisionServer(80);
 WiFiUDP discoveryUdp;
 bool pairingWindowActive = false;
 bool pairingRoutesConfigured = false;
+bool discoveryStarted = false;
 bool backendAuthenticated = false;
 bool finishPairingRequested = false;
 uint32_t pairingWindowStartedAt = 0;
@@ -48,8 +49,15 @@ void IRAM_ATTR floatInterrupt() {
   }
 }
 
-void startPairingWindow() {
-  if (pairingWindowActive || !config.provisioned || WiFi.status() != WL_CONNECTED) return;
+void ensureDiscoveryUdp() {
+  if (!discoveryStarted && config.provisioned && WiFi.status() == WL_CONNECTED) {
+    discoveryStarted = discoveryUdp.begin(45834);
+  }
+}
+
+bool startPairingWindow() {
+  if (pairingWindowActive) return true;
+  if (!config.provisioned || WiFi.status() != WL_CONNECTED) return false;
   pairingWindowActive = true;
   pairingWindowStartedAt = millis();
   if (!pairingRoutesConfigured) {
@@ -82,6 +90,8 @@ void startPairingWindow() {
       }
       config = next;
       backendAuthenticated = false;
+      pairingWindowStartedAt = millis();
+      nextTelemetryAt = millis();
       provisionServer.send(202, "application/json", "{\"accepted\":true,\"stage\":\"PAIRING\"}");
     });
     provisionServer.on("/finish", HTTP_POST, [] {
@@ -97,41 +107,66 @@ void startPairingWindow() {
   }
   provisionServer.begin();
   Serial.println("HyperFlow: local pairing window active on current Wi-Fi; no access point started");
+  return true;
 }
 
 void handleDiscovery() {
   if (!config.provisioned || WiFi.status() != WL_CONNECTED) return;
-  const int packetSize = discoveryUdp.parsePacket();
-  if (packetSize <= 0) return;
-  char request[48] = {};
-  discoveryUdp.read(request, sizeof(request) - 1);
-  if (String(request) != "HYPERFLOW_DISCOVER_V1") return;
-  JsonDocument response;
-  response["protocol"] = "HYPERFLOW_DEVICE_V1";
-  char chipId[7];
-  snprintf(chipId, sizeof(chipId), "%06X", ESP.getChipId());
-  response["chipId"] = chipId;
-  response["deviceId"] = config.deviceId;
-  response["paired"] = config.deviceId.length() > 0 && config.deviceToken.length() >= 40;
-  response["pairingReady"] = pairingWindowActive;
-  response["wifiState"] = network.wifiStateCode();
-  String body;
-  serializeJson(response, body);
-  discoveryUdp.beginPacket(discoveryUdp.remoteIP(), discoveryUdp.remotePort());
-  discoveryUdp.write(body.c_str(), body.length());
-  discoveryUdp.endPacket();
+  ensureDiscoveryUdp();
+  if (!discoveryStarted) return;
+
+  for (int processed = 0; processed < 8; ++processed) {
+    const int packetSize = discoveryUdp.parsePacket();
+    if (packetSize <= 0) break;
+    char request[48] = {};
+    const int readLen = discoveryUdp.read(request, sizeof(request) - 1);
+    if (readLen <= 0) continue;
+    request[readLen] = '\0';
+    String trimmed(request);
+    trimmed.trim();
+    if (trimmed != "HYPERFLOW_DISCOVER_V1") continue;
+
+    JsonDocument response;
+    response["protocol"] = "HYPERFLOW_DEVICE_V1";
+    char chipId[7];
+    snprintf(chipId, sizeof(chipId), "%06X", ESP.getChipId());
+    response["chipId"] = chipId;
+    response["deviceId"] = config.deviceId;
+    response["paired"] = config.deviceId.length() > 0 && config.deviceToken.length() >= 40;
+    response["pairingReady"] = pairingWindowActive;
+    response["wifiState"] = network.wifiStateCode();
+    String body;
+    serializeJson(response, body);
+    discoveryUdp.beginPacket(discoveryUdp.remoteIP(), discoveryUdp.remotePort());
+    discoveryUdp.write(body.c_str(), body.length());
+    discoveryUdp.endPacket();
+  }
 }
 
 void updateProvisioningButton(uint32_t now) {
   if (digitalRead(Pins::ProvisionButton) == LOW) {
     if (provisionButtonSince == 0) provisionButtonSince = now;
     if (!provisionButtonHandled && now - provisionButtonSince >= 3000) {
-      provisionButtonHandled = true;
-      startPairingWindow();
+      provisionButtonHandled = startPairingWindow();
     }
   } else {
     provisionButtonSince = 0;
     provisionButtonHandled = false;
+  }
+}
+
+void serviceLocalPairing(uint32_t now) {
+  handleDiscovery();
+  if (pairingWindowActive) {
+    provisionServer.handleClient();
+    if (finishPairingRequested) {
+      provisionServer.stop();
+      pairingWindowActive = false;
+      finishPairingRequested = false;
+    } else if (now - pairingWindowStartedAt > 120000UL) {
+      provisionServer.stop();
+      pairingWindowActive = false;
+    }
   }
 }
 
@@ -355,19 +390,7 @@ void loopOnce() {
   pollSerialProvisioning();
   const uint32_t now = millis();
   updateProvisioningButton(now);
-  handleDiscovery();
-  if (pairingWindowActive) {
-    provisionServer.handleClient();
-    if (finishPairingRequested) {
-      provisionServer.stop();
-      pairingWindowActive = false;
-      finishPairingRequested = false;
-    }
-    if (now - pairingWindowStartedAt > 120000UL) {
-      provisionServer.stop();
-      pairingWindowActive = false;
-    }
-  }
+  serviceLocalPairing(now);
   if (!config.provisioned) {
     pump.forceOff(now, state);
     pollSerialProvisioning();
@@ -376,6 +399,7 @@ void loopOnce() {
   }
   network.updateWifi(now, config);
   pollSerialProvisioning();
+  serviceLocalPairing(millis());
   sensor.update(now, config, state);
   floats.update(now, config, state);
   if (emergencyStopSeen) {
@@ -398,12 +422,18 @@ void loopOnce() {
     madeCloudRequest = network.connected() && network.timeSynced();
   }
   pollSerialProvisioning();
+  serviceLocalPairing(millis());
   // Do not run two synchronous TLS requests in one pass. Each may take 8 s, starving USB serial
   // command handling and delaying the first telemetry heartbeat on a cold Render wake-up.
-  if (!madeCloudRequest && Serial.available() == 0 && static_cast<int32_t>(now - nextCommandPollAt) >= 0 && network.connected() && network.timeSynced()) {
+  // Also skip command polling while a local wireless pairing window is waiting on a claim or
+  // after backend auth rejection so local HTTP/UDP remains responsive.
+  if (!madeCloudRequest && Serial.available() == 0 && !(pairingWindowActive && !backendAuthenticated) &&
+      !network.backendAuthRejected() && static_cast<int32_t>(now - nextCommandPollAt) >= 0 &&
+      network.connected() && network.timeSynced()) {
     JsonDocument response;
     if (network.pollCommand(config, response)) processCloudCommand(response, config, state, pump, network, state.safetyReady);
     nextCommandPollAt = millis() + COMMAND_POLL_INTERVAL_MS;
+    serviceLocalPairing(millis());
   }
   // D0 is an optional active-low status LED: steady on means associated, blinking means waiting
   // for Wi-Fi. This distinguishes a boot flash from a successful network connection.
@@ -440,7 +470,7 @@ void setup() {
       attachInterrupt(digitalPinToInterrupt(Pins::SourceLowFloat), floatInterrupt, CHANGE);
     }
     network.begin(config);
-    discoveryUdp.begin(45834);
+    discoveryStarted = discoveryUdp.begin(45834);
     Serial.println("HyperFlow 1.0.0: provision loaded; pump output OFF until local safety checks pass");
   }
   Serial.flush();

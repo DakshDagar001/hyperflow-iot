@@ -437,72 +437,135 @@ internal fun ipv4DirectedBroadcast(address: ByteArray, prefixLength: Int): InetA
     return InetAddress.getByAddress(broadcast)
 }
 
+/**
+ * Enumerates host IPv4 addresses on the local subnet (capped to the local /24 around [address])
+ * so discovery still reaches the ESP8266 when Android hotspots or routers drop UDP broadcasts.
+ */
+internal fun ipv4SubnetProbeTargets(address: ByteArray, prefixLength: Int): List<InetAddress> {
+    if (address.size != 4 || prefixLength !in 1..30) return emptyList()
+    val effectivePrefix = prefixLength.coerceAtLeast(24)
+    val addrInt = ((address[0].toInt() and 0xFF) shl 24) or
+        ((address[1].toInt() and 0xFF) shl 16) or
+        ((address[2].toInt() and 0xFF) shl 8) or
+        (address[3].toInt() and 0xFF)
+    val hostBits = 32 - effectivePrefix
+    val maskInt = (-1 shl hostBits)
+    val netInt = addrInt and maskInt
+    val broadcastInt = netInt or maskInt.inv()
+    val targets = ArrayList<InetAddress>((broadcastInt - netInt - 1).coerceAtLeast(0))
+    var candidate = netInt + 1
+    while (candidate < broadcastInt) {
+        if (candidate != addrInt) {
+            targets += InetAddress.getByAddress(
+                byteArrayOf(
+                    ((candidate ushr 24) and 0xFF).toByte(),
+                    ((candidate ushr 16) and 0xFF).toByte(),
+                    ((candidate ushr 8) and 0xFF).toByte(),
+                    (candidate and 0xFF).toByte(),
+                ),
+            )
+        }
+        candidate++
+    }
+    return targets
+}
+
 private data class WifiDiscoveryRoute(
     val localAddress: Inet4Address,
+    val prefixLength: Int,
     val broadcastAddress: InetAddress,
     val interfaceName: String,
     val network: Network?,
 )
 
-private fun findWifiDiscoveryRoute(
+internal fun isHotspotInterfaceName(name: String): Boolean {
+    val normalized = name.lowercase()
+    return normalized.startsWith("ap") || normalized.contains("softap") ||
+        normalized.startsWith("swlan") || normalized.contains("hostap") ||
+        normalized.startsWith("tether")
+}
+
+internal fun isWifiInterfaceName(name: String): Boolean {
+    val normalized = name.lowercase()
+    if (normalized.contains("p2p")) return false
+    return normalized.startsWith("wlan") || normalized.startsWith("wifi") || isHotspotInterfaceName(normalized)
+}
+
+internal fun routePriority(interfaceName: String, hasWifiNetwork: Boolean, preferHotspot: Boolean): Int =
+    if (preferHotspot) {
+        when {
+            isHotspotInterfaceName(interfaceName) -> 0
+            !hasWifiNetwork -> 1
+            else -> 2
+        }
+    } else {
+        when {
+            hasWifiNetwork -> 0
+            !isHotspotInterfaceName(interfaceName) -> 1
+            else -> 2
+        }
+    }
+
+private fun findWifiDiscoveryRoutes(
     connectivityManager: ConnectivityManager,
     preferHotspot: Boolean,
-): WifiDiscoveryRoute? {
-    val interfaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull()
-    val candidates = interfaces?.let { available ->
-        buildList {
-            while (available.hasMoreElements()) {
-                val networkInterface = available.nextElement()
-                val name = networkInterface.name.orEmpty()
-                if (!networkInterface.isUp || networkInterface.isLoopback || !isWifiInterfaceName(name)) continue
-                networkInterface.interfaceAddresses.forEach { interfaceAddress ->
-                    val local = interfaceAddress.address as? Inet4Address ?: return@forEach
-                    val broadcast = ipv4DirectedBroadcast(local.address, interfaceAddress.networkPrefixLength.toInt())
-                        ?: return@forEach
-                    add(WifiDiscoveryRoute(local, broadcast, name, null))
-                }
-            }
-        }
-    }.orEmpty()
-
-    if (preferHotspot) {
-        candidates.firstOrNull { route ->
-            val name = route.interfaceName.lowercase()
-            name.startsWith("ap") || name.contains("softap") || name.startsWith("swlan") || name.contains("hostap")
-        }?.let { return it }
-    }
+): List<WifiDiscoveryRoute> {
+    val routes = linkedMapOf<String, WifiDiscoveryRoute>()
 
     val networks = (listOfNotNull(connectivityManager.activeNetwork) + connectivityManager.allNetworks).distinct()
     val wifiNetwork = networks.firstOrNull { network ->
         connectivityManager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
     }
     val linkProperties = wifiNetwork?.let(connectivityManager::getLinkProperties)
+    val staInterfaceName = linkProperties?.interfaceName
     for (linkAddress in linkProperties?.linkAddresses.orEmpty()) {
         val local = linkAddress.address as? Inet4Address ?: continue
         val broadcast = ipv4DirectedBroadcast(local.address, linkAddress.prefixLength) ?: continue
-        return WifiDiscoveryRoute(local, broadcast, linkProperties?.interfaceName ?: "wifi-network", wifiNetwork)
+        val iface = staInterfaceName ?: "wifi-network"
+        routes["$iface/${local.hostAddress}"] = WifiDiscoveryRoute(
+            localAddress = local,
+            prefixLength = linkAddress.prefixLength,
+            broadcastAddress = broadcast,
+            interfaceName = iface,
+            network = wifiNetwork,
+        )
     }
 
-    // A phone serving its own hotspot may expose an AP interface without a TRANSPORT_WIFI
-    // Network. Bind directly to that interface so discovery does not escape over cellular.
-    return candidates.sortedBy { route ->
-        val name = route.interfaceName.lowercase()
-        when {
-            preferHotspot && (name.startsWith("ap") || name.contains("softap") || name.startsWith("swlan")) -> 0
-            !preferHotspot && (name.startsWith("wlan") || name.startsWith("wifi")) -> 0
-            name.startsWith("wlan") || name.startsWith("wifi") -> 1
-            else -> 2
+    val interfaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull()
+    if (interfaces != null) {
+        while (interfaces.hasMoreElements()) {
+            val networkInterface = interfaces.nextElement()
+            val name = networkInterface.name.orEmpty()
+            if (!networkInterface.isUp || networkInterface.isLoopback || !isWifiInterfaceName(name)) continue
+            networkInterface.interfaceAddresses.forEach { interfaceAddress ->
+                val local = interfaceAddress.address as? Inet4Address ?: return@forEach
+                val prefixLength = interfaceAddress.networkPrefixLength.toInt()
+                val broadcast = ipv4DirectedBroadcast(local.address, prefixLength) ?: return@forEach
+                val key = "$name/${local.hostAddress}"
+                if (!routes.containsKey(key)) {
+                    routes[key] = WifiDiscoveryRoute(
+                        localAddress = local,
+                        prefixLength = prefixLength,
+                        broadcastAddress = broadcast,
+                        interfaceName = name,
+                        network = null,
+                    )
+                }
+            }
         }
-    }.firstOrNull()
+    }
+
+    return routes.values.sortedWith(
+        compareBy<WifiDiscoveryRoute> { route ->
+            routePriority(route.interfaceName, route.network != null, preferHotspot)
+        }.thenBy { route ->
+            // Prefer non-STA interfaces (e.g. wlan1 SoftAP when wlan0 is STA) in hotspot mode.
+            if (preferHotspot && staInterfaceName != null && route.interfaceName == staInterfaceName) 1 else 0
+        },
+    )
 }
 
-private fun isWifiInterfaceName(name: String): Boolean {
-    val normalized = name.lowercase()
-    return normalized.startsWith("wlan") || normalized.startsWith("wifi") || normalized.startsWith("ap") ||
-        normalized.startsWith("swlan") || normalized.contains("softap") || normalized.contains("hostap")
-}
-
-/** Finds ESP8266 boards on the phone's current LAN without changing Wi-Fi networks. */
+/** Finds ESP8266 boards on the phone's current LAN or hotspot without changing Wi-Fi networks. */
 suspend fun discoverEspDevices(
     context: Context,
     timeoutMs: Int = 3_500,
@@ -511,8 +574,10 @@ suspend fun discoverEspDevices(
     val appContext = context.applicationContext
     val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     val connectivityManager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-    val route = connectivityManager?.let { findWifiDiscoveryRoute(it, preferHotspot) }
-        ?: error("Could not find the phone's Wi-Fi network interface. Connect to the controller's Wi-Fi or enable the phone hotspot, then scan again.")
+    val routes = connectivityManager?.let { findWifiDiscoveryRoutes(it, preferHotspot) }.orEmpty()
+    if (routes.isEmpty()) {
+        error("Could not find the phone's Wi-Fi network interface. Connect to the controller's Wi-Fi or enable the phone hotspot, then scan again.")
+    }
     val multicastLock = runCatching {
         wifiManager?.createMulticastLock("hyperflow:esp-discovery")?.apply {
             setReferenceCounted(false)
@@ -523,40 +588,54 @@ suspend fun discoverEspDevices(
     val startedAt = System.currentTimeMillis()
     val request = "HYPERFLOW_DISCOVER_V1".toByteArray(Charsets.US_ASCII)
     val devices = linkedMapOf<String, DiscoveredEspDevice>()
-    var targetsSent = 0
-    var packetsReceived = 0
-    try {
+    var totalSent = 0
+    var totalPackets = 0
+
+    suspend fun scanRoute(route: WifiDiscoveryRoute, routeTimeoutMs: Int) {
         DatagramSocket(null).use { socket ->
             socket.broadcast = true
-            socket.soTimeout = 250
+            socket.soTimeout = 200
             socket.bind(InetSocketAddress(route.localAddress, 0))
             runCatching { route.network?.bindSocket(socket) }
                 .onFailure { HyperFlowDebugLog.add("Discovery", "Wi-Fi socket binding failed (${it.javaClass.simpleName}); using the bound Wi-Fi interface") }
-            val targets = linkedSetOf(route.broadcastAddress, InetAddress.getByName("255.255.255.255"))
+
+            val broadcastTargets = buildList {
+                add(route.broadcastAddress)
+                if (route.network != null) {
+                    add(InetAddress.getByName("255.255.255.255"))
+                }
+            }.distinct()
 
             HyperFlowDebugLog.add(
                 "Discovery",
-                "UDP scan started (interface=${route.interfaceName}, local=${route.localAddress.hostAddress}, targets=${targets.size}, " +
-                    "timeoutMs=$timeoutMs, multicastLock=${multicastLock?.isHeld == true})",
+                "UDP scan started (interface=${route.interfaceName}, local=${route.localAddress.hostAddress}/${route.prefixLength}, " +
+                    "broadcasts=${broadcastTargets.size}, timeoutMs=$routeTimeoutMs, multicastLock=${multicastLock?.isHeld == true})",
             )
-            targets.forEach { address ->
+
+            fun sendTo(address: InetAddress): Boolean = runCatching {
+                socket.send(DatagramPacket(request, request.size, address, DISCOVERY_PORT))
+                totalSent++
+            }.isSuccess
+
+            broadcastTargets.forEach { address ->
                 currentCoroutineContext().ensureActive()
-                runCatching {
-                    socket.send(DatagramPacket(request, request.size, address, DISCOVERY_PORT))
-                    targetsSent++
-                }.onFailure { HyperFlowDebugLog.add("Discovery", "Broadcast send failed (${it.javaClass.simpleName})") }
+                if (!sendTo(address)) {
+                    HyperFlowDebugLog.add("Discovery", "Broadcast send failed on ${route.interfaceName}")
+                }
             }
 
-            val deadline = System.currentTimeMillis() + timeoutMs
+            val routeDeadline = System.currentTimeMillis() + routeTimeoutMs
+            val unicastTriggerAt = System.currentTimeMillis() + minOf(450L, routeTimeoutMs / 3L)
+            var unicastSwept = false
             val buffer = ByteArray(512)
-            while (System.currentTimeMillis() < deadline) {
-                currentCoroutineContext().ensureActive()
+
+            suspend fun drainReceiveOnce() {
                 try {
                     val packet = DatagramPacket(buffer, buffer.size)
                     socket.receive(packet)
-                    packetsReceived++
+                    totalPackets++
                     val json = JSONObject(String(packet.data, packet.offset, packet.length, Charsets.UTF_8))
-                    if (json.optString("protocol") != "HYPERFLOW_DEVICE_V1") continue
+                    if (json.optString("protocol") != "HYPERFLOW_DEVICE_V1") return
                     val chipId = json.optString("chipId")
                     if (chipId.isNotBlank()) {
                         devices[chipId] = DiscoveredEspDevice(
@@ -577,10 +656,48 @@ suspend fun discoverEspDevices(
                     // Ignore unrelated LAN responses; never retain packet contents.
                 }
             }
+
+            while (System.currentTimeMillis() < routeDeadline) {
+                currentCoroutineContext().ensureActive()
+                if (!unicastSwept && devices.isEmpty() && System.currentTimeMillis() >= unicastTriggerAt) {
+                    unicastSwept = true
+                    val unicastTargets = ipv4SubnetProbeTargets(route.localAddress.address, route.prefixLength)
+                    HyperFlowDebugLog.add(
+                        "Discovery",
+                        "No broadcast reply yet on ${route.interfaceName}; probing ${unicastTargets.size} subnet host(s)",
+                    )
+                    unicastTargets.forEachIndexed { idx, address ->
+                        currentCoroutineContext().ensureActive()
+                        sendTo(address)
+                        if (idx % 32 == 31) delay(1L)
+                    }
+                    broadcastTargets.forEach { address ->
+                        currentCoroutineContext().ensureActive()
+                        sendTo(address)
+                    }
+                }
+                drainReceiveOnce()
+            }
+        }
+    }
+
+    try {
+        // In hotspot mode, scan non-STA/AP interfaces first (and avoid scanning a separate home STA
+        // network when a dedicated hotspot/non-STA interface is active).
+        val routesToScan = if (preferHotspot) {
+            val hotspotCandidates = routes.filter { it.network == null }
+            (if (hotspotCandidates.isNotEmpty()) hotspotCandidates else routes).take(3)
+        } else {
+            routes.take(1)
+        }
+        routesToScan.forEachIndexed { idx, route ->
+            if (devices.isNotEmpty()) return@forEachIndexed
+            val sliceTimeout = if (idx == 0) timeoutMs else minOf(2_000, timeoutMs)
+            scanRoute(route, sliceTimeout)
         }
     } finally {
         if (multicastLock?.isHeld == true) runCatching { multicastLock.release() }
-        HyperFlowDebugLog.add("Discovery", "UDP scan finished (sent=$targetsSent, packets=$packetsReceived, controllers=${devices.size}, elapsedMs=${System.currentTimeMillis() - startedAt})")
+        HyperFlowDebugLog.add("Discovery", "UDP scan finished (sent=$totalSent, packets=$totalPackets, controllers=${devices.size}, elapsedMs=${System.currentTimeMillis() - startedAt})")
     }
     devices.values.toList()
 }
@@ -607,6 +724,7 @@ fun localDeviceRequest(
         connection.connectTimeout = 10_000
         connection.readTimeout = 15_000
         connection.setRequestProperty("Accept", "application/json")
+        connection.setRequestProperty("Connection", "close")
         if (body != null) {
             connection.setRequestProperty("Content-Type", "application/json")
             connection.doOutput = true
