@@ -6,6 +6,8 @@ struct DeviceConfig {
   String wifiPassword;
   String deviceId;
   String deviceToken;
+  String setupSecret;
+  String pendingSetupSecret;
   bool provisioned = false;
   bool floatPolarityVerified = false;
   bool relayPolarityVerified = false;

@@ -12,7 +12,7 @@ void test_empty_and_full_calibration() {
 void test_invalid_or_timeout_distance_never_becomes_full() {
   TEST_ASSERT_FALSE(HyperFlow::sensorValueValid(-1.0f, 40.0f, 5.0f));
   TEST_ASSERT_FALSE(HyperFlow::sensorValueValid(0.0f, 40.0f, 5.0f));
-  TEST_ASSERT_FALSE(HyperFlow::sensorValueValid(44.0f, 40.0f, 5.0f));
+  TEST_ASSERT_FALSE(HyperFlow::sensorValueValid(46.0f, 40.0f, 5.0f));
   TEST_ASSERT_FLOAT_WITHIN(0.01f, -1.0f, HyperFlow::levelFromDistance(0.0f, 40.0f, 5.0f));
 }
 

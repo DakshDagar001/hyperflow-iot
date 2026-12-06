@@ -20,7 +20,7 @@ PlatformIO pins ESP8266 platform `4.2.1`, board `nodemcuv2`, Arduino framework, 
 
 The firmware compiled successfully in this environment with 32,308 / 81,920 bytes RAM (39.4%) and 429,611 / 1,044,464 bytes flash (41.1%). The Unity native tests are in `test/test_native`; PlatformIO native testing requires a working host GCC/G++ toolchain, which was not installed in the Windows environment used for this build.
 
-## USB provisioning
+## Wireless and USB provisioning
 
 Pair an ESP8266 in the signed-in Android app to obtain a one-time device ID/token, then run from repo root:
 
@@ -29,7 +29,9 @@ python -m pip install -r tools/requirements-provisioning.txt
 python tools/provision_esp8266.py
 ```
 
-The tool requests COM port, SSID, password, device ID/token, measured safe float levels, relay polarity/verification, and empty/full distances. Secret prompts are hidden. Keep the pump supply disconnected. Unverified float or relay input configuration is stored but the pump remains blocked. To recover a lost board credential, rotate the token in the authenticated app and provision the replacement. EEPROM stores secrets in plaintext and is not a hardware secure element.
+The tool requests COM port, SSID, password, device ID/token, measured safe float levels, relay polarity/verification, and empty/full distances. It generates a unique random WPA2 setup password and prints it once after the firmware acknowledges the serial write. Record it on the device label. Android Wireless Setup uses that password: hold the D3/GPIO0 button for 3 seconds after normal boot; the `HyperFlow-{chipId}` WPA2 network and local status/provisioning endpoints stay available for up to ten minutes. The app rotates the setup password, firmware commits it after an accepted backend heartbeat, and `/finish` closes the AP. No Wi-Fi password or device token is printed in firmware logs.
+
+Android USB Serial Setup sends the same newline-delimited JSON command at 115200 baud. On first USB setup the app stores the replacement AP key in Android Keystore and reads the unique AP name from the firmware acknowledgement. Supported adapters depend on Android USB Host and the chipset driver. Keep pump supply disconnected. Wireless configuration retains the existing pump and sensor safety settings; pump operation remains locked until physical wiring verification. To recover a lost board credential, rotate it in the authenticated app and use USB. EEPROM stores secrets in plaintext and is not a hardware secure element.
 
 ## Modules
 

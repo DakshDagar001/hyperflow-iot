@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import getpass
 import json
+import secrets
 import sys
 import time
 
@@ -53,6 +54,34 @@ def main() -> int:
         print("A serial port is required.")
         return 2
 
+    mode = ask_choice("Setup method", ("WIRELESS_BOOTSTRAP", "FULL_USB"))
+    if mode == "WIRELESS_BOOTSTRAP":
+        setup_secret = secrets.token_urlsafe(24)
+        try:
+            with serial.Serial(port, 115200, timeout=0.25, write_timeout=2, exclusive=True) as connection:
+                time.sleep(2.0)
+                connection.reset_input_buffer()
+                connection.write((json.dumps({"action": "factorySetup", "setupSecret": setup_secret}, separators=(",", ":")) + "\n").encode("utf-8"))
+                connection.flush()
+                deadline = time.monotonic() + 12
+                while time.monotonic() < deadline:
+                    line = connection.readline().decode("utf-8", errors="replace").strip()
+                    if not line:
+                        continue
+                    print(line)
+                    if "Setup bootstrap saved" in line:
+                        print("Factory bootstrap complete. Record this unique WPA2 setup password on the device label; it is shown only now:")
+                        print(setup_secret)
+                        print("In HyperFlow choose Wireless Setup. Hold the device button for 3 seconds after normal boot.")
+                        return 0
+                    if "Provisioning rejected" in line or "Provisioning failed" in line:
+                        return 1
+                print("No confirmation received. Check the USB serial connection and try again.")
+                return 1
+        except Exception as exc:  # Serial exceptions can vary by platform/driver.
+            print(f"USB factory setup failed: {exc}")
+            return 1
+
     ssid = input("Wi-Fi SSID: ").strip()
     password = ask_secret("Wi-Fi password")
     device_id = input("One-time paired device ID: ").strip()
@@ -60,6 +89,7 @@ def main() -> int:
     if not ssid or len(ssid) > 32 or len(token) < 40 or not device_id:
         print("SSID, device ID, or device credential is invalid.")
         return 2
+    setup_secret = secrets.token_urlsafe(24)
 
     print("Float switches: use normally-closed wiring to ground where available. The safe level is the measured GPIO level while the switch is in its healthy position.")
     overflow_safe = ask_choice("Overflow switch healthy GPIO level", ("LOW", "HIGH"))
@@ -86,7 +116,7 @@ def main() -> int:
             return 2
     payload = {
         "action": "provision", "ssid": ssid, "password": password,
-        "deviceId": device_id, "deviceToken": token,
+        "deviceId": device_id, "deviceToken": token, "setupSecret": setup_secret,
         "floatPolarityVerified": float_verified,
         "overflowSafeLevel": overflow_safe, "sourceLowSafeLevel": source_safe,
         "relayPolarityVerified": relay_verified, "relayActiveLevel": relay_level,
@@ -115,6 +145,9 @@ def main() -> int:
                 print(line)
                 if "Provisioning saved" in line:
                     print("Provisioning complete. The Wi-Fi password and device credential were not displayed.")
+                    print("Write this unique setup network password on the device label; it is shown only now:")
+                    print(setup_secret)
+                    print("Press and hold the device setup button for 3 seconds after boot, then join the printed HyperFlow setup network in the app.")
                     return 0
                 if "Provisioning rejected" in line or "Provisioning failed" in line:
                     return 1

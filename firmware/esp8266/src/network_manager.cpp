@@ -49,9 +49,9 @@ int getJson(const DeviceConfig& config, const String& path, String& response) {
 }
 }
 
-void NetworkManager::begin(const DeviceConfig& config) {
+void NetworkManager::begin(const DeviceConfig& config, bool keepProvisioningAp) {
   WiFi.persistent(false);
-  WiFi.mode(WIFI_STA);
+  WiFi.mode(keepProvisioningAp ? WIFI_AP_STA : WIFI_STA);
   WiFi.setAutoReconnect(false);
   WiFi.begin(config.wifiSsid.c_str(), config.wifiPassword.c_str());
   configTime(0, 0, "time.google.com", "pool.ntp.org");

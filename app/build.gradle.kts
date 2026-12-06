@@ -59,6 +59,12 @@ dependencies {
     androidTestImplementation(composeBom)
 
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("com.github.mik3y:usb-serial-for-android:3.12.0") {
+        // The published JitPack POM advertises Kotlin 2.2 although the library API is Java;
+        // keep this app on its Kotlin 2.0.21 toolchain.
+        exclude(group = "org.jetbrains.kotlin", module = "kotlin-stdlib")
+        exclude(group = "org.jetbrains.kotlin", module = "kotlin-stdlib-common")
+    }
     implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("androidx.activity:activity-compose:1.10.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")

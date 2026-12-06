@@ -14,8 +14,9 @@ No ESP8266 serial device or pump/sensor hardware was present in the inspected Wi
 | Overflow float | D6 | GPIO12 | Internal pull-up; normally-closed to ground is preferred |
 | Source-low float | D7 | GPIO13 | Internal pull-up; normally-closed to ground is preferred |
 | Blue status LED | D0 | GPIO16 | Optional; no buzzer/LCD/INA219 pins are assigned |
+| Provision button | D3 | GPIO0 | External 10 kΩ pull-up to 3.3 V; button to GND; hold 3 seconds after boot. Never hold through reset or it may prevent normal boot. |
 
-GPIO0, GPIO2, and GPIO15 are not used because they affect ESP8266 boot. UART pins are reserved for USB provisioning and logs. If LEDs/buzzer/LCD are needed, add an appropriate I/O expander after selecting and verifying one; this design does not pretend the board has spare safe pins.
+GPIO0 (D3) is used only for a momentary provisioning button and is also a boot strap: an external 10 kΩ pull-up is mandatory, and the button must not be held while resetting or powering on. GPIO2 and GPIO15 are unused. UART pins are reserved for USB provisioning and logs. If LEDs/buzzer/LCD are needed, add an appropriate I/O expander after selecting and verifying one; this design does not pretend the board has spare safe pins.
 
 ## Signal wiring
 

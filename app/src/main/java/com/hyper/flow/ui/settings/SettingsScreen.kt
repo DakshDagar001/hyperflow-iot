@@ -28,6 +28,7 @@ import com.hyper.flow.data.AppPrefs
 import com.hyper.flow.device.*
 import com.hyper.flow.ui.dashboard.HfCard
 import com.hyper.flow.ui.theme.HfColors
+import com.hyper.flow.ui.device.DeviceSetupScreen
 import com.hyper.flow.ui.theme.ThemeMode
 import com.hyper.flow.ui.theme.ThemeViewModel
 
@@ -67,8 +68,8 @@ fun SettingsScreen(onLogout: () -> Unit, themeVm: ThemeViewModel = viewModel(), 
     var runtime by remember(config) { mutableStateOf((config.maxRuntimeSec / 60).toString()) }
     var automatic by remember(config) { mutableStateOf(config.automaticEnabled) }
     var deviceName by remember(selectedId, devices) { mutableStateOf(devices.firstOrNull { it.id == selectedId }?.name.orEmpty()) }
-    var pairingName by remember { mutableStateOf("HyperFlow ESP8266") }
     var provision by remember { mutableStateOf<DeviceProvisioning?>(null) }
+    var showProvisioningFlow by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var revokeTarget by remember { mutableStateOf<String?>(null) }
@@ -112,6 +113,11 @@ fun SettingsScreen(onLogout: () -> Unit, themeVm: ThemeViewModel = viewModel(), 
     }
     val formSaved = makeConfig() == config
 
+    if (showProvisioningFlow) {
+        DeviceSetupScreen(cloudVm, onContinue = { showProvisioningFlow = false }, onLogout = onLogout)
+        return
+    }
+
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Settings", color = HfColors.TextPrimary, style = MaterialTheme.typography.headlineMedium)
 
@@ -154,23 +160,19 @@ fun SettingsScreen(onLogout: () -> Unit, themeVm: ThemeViewModel = viewModel(), 
                     OutlinedButton(enabled = !busy, onClick = { cloudVm.refreshDeviceStatus(id) { error = it } }) { Text("Refresh status") }
                 }
             }
+            provision?.let { item ->
+                Text("Replacement credential · update the device now; the prior token is invalid", color = HfColors.Warning)
+                Text("Device ID: ${item.id}", color = HfColors.TextPrimary)
+                OutlinedButton(onClick = { clipboard.setText(AnnotatedString(item.id)) }) { Text("Copy device ID") }
+                Text("Device token: ${item.token}", color = HfColors.TextPrimary)
+                OutlinedButton(onClick = { clipboard.setText(AnnotatedString(item.token)) }) { Text("Copy replacement token") }
+            }
+            error?.let { Text(it, color = HfColors.Danger) }
         }
         HfCard(Modifier.fillMaxWidth()) {
             Text("Add / Pair Real Device", color = HfColors.TextPrimary, style = MaterialTheme.typography.titleMedium)
-            Text("Register a device, then provision its one-time token over USB. Keep pump power disconnected while wiring and commissioning.", color = HfColors.TextMuted, style = MaterialTheme.typography.bodySmall)
-            Input("New device name", pairingName) { pairingName = it }
-            Button(enabled = !busy && pairingName.isNotBlank() && cloudState == CloudState.CONNECTED, onClick = {
-                busy = true; error = null; provision = null
-                cloudVm.registerDevice(pairingName.trim()) { created, issue -> provision = created; error = issue; busy = false }
-            }) { Text(if (busy) "Working…" else "Add device") }
-            provision?.let { item ->
-                Text("One-time token · save it now; it is shown only in this session", color = HfColors.Warning)
-                Text("ID: ${item.id}", color = HfColors.TextPrimary)
-                OutlinedButton(onClick = { clipboard.setText(AnnotatedString(item.id)) }) { Text("Copy device ID") }
-                Text("Token: ${item.token}", color = HfColors.TextPrimary)
-                OutlinedButton(onClick = { clipboard.setText(AnnotatedString(item.token)) }) { Text("Copy token") }
-            }
-            error?.let { Text(it, color = HfColors.Danger) }
+            Text("Choose Wireless Setup or USB Serial Setup. Both paths verify a fresh backend heartbeat before reporting the device online.", color = HfColors.TextMuted, style = MaterialTheme.typography.bodySmall)
+            Button(enabled = !busy && cloudState == CloudState.CONNECTED, onClick = { showProvisioningFlow = true }) { Text("Open device setup") }
         }
 
         SectionTitle("Tank Configuration", "Geometry and measured sensor calibration")

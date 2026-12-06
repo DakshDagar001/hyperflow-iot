@@ -7,6 +7,7 @@ export type Store = {
   devices(uid: string): Promise<DeviceRecord[]>;
   device(id: string): Promise<DeviceRecord | null>;
   createDevice(device: DeviceRecord): Promise<void>;
+  registerDevice(idempotencyHash: string, device: DeviceRecord): Promise<{ deviceId: string; created: boolean }>;
   updateDevice(id: string, fields: Record<string, unknown>): Promise<void>;
   createCommand(command: CommandRecord): Promise<{ command: CommandRecord; created: boolean }>;
   command(deviceId: string, id: string): Promise<CommandRecord | null>;

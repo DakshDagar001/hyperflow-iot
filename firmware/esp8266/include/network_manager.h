@@ -6,7 +6,7 @@
 
 class NetworkManager {
  public:
-  void begin(const DeviceConfig& config);
+  void begin(const DeviceConfig& config, bool keepProvisioningAp = false);
   void updateWifi(uint32_t now, const DeviceConfig& config);
   bool connected() const;
   bool timeSynced() const { return timeSynced_; }

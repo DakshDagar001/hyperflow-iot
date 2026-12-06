@@ -66,11 +66,13 @@ export function buildApp(options: Options): FastifyInstance {
   app.get('/v1/me', { preHandler: userAuth }, async req => ({ uid: req.userUid, profile: await options.store.user(req.userUid!) }));
   app.post('/v1/devices', { preHandler: userAuth }, async (req, reply) => {
     const { name } = deviceRegistration.parse(req.body);
+    const key = req.headers['idempotency-key'];
+    if (typeof key !== 'string' || key.length < 8 || key.length > 128) throw app.httpErrors.badRequest('Idempotency-Key header is required');
     const id = `hf-${randomUUID()}`;
     const deviceToken = randomBytes(32).toString('base64url');
-    await options.store.createDevice({ id, ownerUid: req.userUid!, credentialHash: hash(deviceToken), name, revokedAt: null });
-    reply.code(201);
-    return { device: { id, name, status: null, dataSource: 'HARDWARE', configuration: { mode: 'AUTO', pumpOnPct: 25, pumpOffPct: 90, maxRuntimeSeconds: 2700, telemetryIntervalSeconds: 5, heartbeatIntervalSeconds: 15 } }, provisioning: { deviceToken, shownOnce: true, warning: 'Save this token now. It is returned only once and cannot be recovered.' } };
+    const result = await options.store.registerDevice(hash(`${req.userUid}:${key}`), { id, ownerUid: req.userUid!, credentialHash: hash(deviceToken), name, revokedAt: null });
+    reply.code(result.created ? 201 : 200);
+    return { device: { id: result.deviceId, name, status: null, dataSource: 'HARDWARE', configuration: { mode: 'AUTO', pumpOnPct: 25, pumpOffPct: 90, maxRuntimeSeconds: 2700, telemetryIntervalSeconds: 5, heartbeatIntervalSeconds: 15 } }, provisioning: { deviceToken, shownOnce: true, warning: 'Save this token now. It is returned only once and cannot be recovered.' }, created: result.created };
   });
   app.get('/v1/devices', { preHandler: userAuth }, async req => ({ devices: (await options.store.devices(req.userUid!)).map(({ credentialHash: _secret, ...d }) => d) }));
   app.get('/v1/devices/:deviceId', { preHandler: userAuth }, async req => {

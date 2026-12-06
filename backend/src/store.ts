@@ -43,6 +43,31 @@ export class FirestoreStore implements Store {
       tx.create(ref.collection('private').doc('credentials'), { credentialHash: device.credentialHash, createdAt: FieldValue.serverTimestamp() });
     });
   }
+  async registerDevice(idempotencyHash: string, device: DeviceRecord) {
+    const registration = this.db.doc(`users/${device.ownerUid}/deviceRegistrations/${idempotencyHash}`);
+    const requested = this.db.doc(`devices/${device.id}`);
+    return this.db.runTransaction(async tx => {
+      const existing = await tx.get(registration);
+      if (existing.exists) {
+        const existingId = String(existing.get('deviceId'));
+        const existingRef = this.db.doc(`devices/${existingId}`);
+        const existingDevice = await tx.get(existingRef);
+        if (!existingDevice.exists || existingDevice.get('ownerUid') !== device.ownerUid) throw new Error('Device registration mapping is invalid');
+        if (existingDevice.get('revokedAt') != null) throw Object.assign(new Error('Device registration was revoked; start a new registration'), { statusCode: 409 });
+        tx.set(existingRef.collection('private').doc('credentials'), { credentialHash: device.credentialHash, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+        tx.set(existingRef, { name: device.name, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+        return { deviceId: existingId, created: false };
+      }
+      tx.create(requested, {
+        ownerUid: device.ownerUid, name: device.name, registeredAt: FieldValue.serverTimestamp(),
+        lastSeenAt: null, revokedAt: null, status: null, dataSource: 'HARDWARE', protocolVersion: 1,
+        configuration: { mode: 'AUTO', pumpOnPct: 25, pumpOffPct: 90, maxRuntimeSeconds: 2700, telemetryIntervalSeconds: 5, heartbeatIntervalSeconds: 15 }
+      });
+      tx.create(requested.collection('private').doc('credentials'), { credentialHash: device.credentialHash, createdAt: FieldValue.serverTimestamp() });
+      tx.create(registration, { deviceId: device.id, createdAt: FieldValue.serverTimestamp() });
+      return { deviceId: device.id, created: true };
+    });
+  }
   async updateDevice(id: string, fields: Record<string, unknown>) {
     const { credentialHash, ...publicFields } = fields;
     const batch = this.db.batch();

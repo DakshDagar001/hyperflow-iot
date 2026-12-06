@@ -25,9 +25,10 @@ class BackendApiClient(private val tokenProvider: suspend (forceRefresh: Boolean
         return request("/v1/devices/${safeDeviceId(deviceId)}/commands", "POST", body, idempotencyKey)
     }
 
-    suspend fun registerDevice(name: String): String {
+    suspend fun registerDevice(name: String, idempotencyKey: String): String {
+        require(idempotencyKey.length in 8..128)
         val body = JSONObject().put("name", name.trim()).toString()
-        return request("/v1/devices", "POST", body)
+        return request("/v1/devices", "POST", body, idempotencyKey)
     }
 
     suspend fun rotateDeviceCredential(deviceId: String): String = request("/v1/devices/${safeDeviceId(deviceId)}/credential/rotate", "POST", "{}")

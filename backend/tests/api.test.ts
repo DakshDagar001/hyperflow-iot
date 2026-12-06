@@ -7,6 +7,7 @@ class MemoryStore implements Store {
   devicesById = new Map<string, DeviceRecord>();
   commands = new Map<string, CommandRecord>();
   idem = new Map<string, string>();
+  registration = new Map<string, string>();
   readings = new Set<string>();
   notifications = new Set<string>();
   registeredTokens = new Map<string, string[]>();
@@ -16,6 +17,11 @@ class MemoryStore implements Store {
   async devices(uid: string) { return [...this.devicesById.values()].filter(d => d.ownerUid === uid); }
   async device(id: string) { return this.devicesById.get(id) ?? null; }
   async createDevice(device: DeviceRecord) { if (this.devicesById.has(device.id)) throw new Error('already exists'); this.devicesById.set(device.id, device); }
+  async registerDevice(key: string, device: DeviceRecord) {
+    const existing = this.registration.get(key);
+    if (existing) { const old=this.devicesById.get(existing)!; if(old.revokedAt) throw Object.assign(new Error('registration revoked'),{statusCode:409}); this.devicesById.set(existing,{...old,name:device.name,credentialHash:device.credentialHash}); return {deviceId:existing,created:false}; }
+    this.devicesById.set(device.id,device); this.registration.set(key,device.id); return {deviceId:device.id,created:true};
+  }
   async updateDevice(id: string, fields: Record<string, unknown>) { const current=this.devicesById.get(id); if(current) this.devicesById.set(id,{...current,...fields}); }
   async createCommand(c: CommandRecord) {
     const k = `${c.deviceId}:${c.ownerUid}:${c.idempotencyKey}`;
@@ -62,7 +68,7 @@ describe('HyperFlow API foundation', () => {
     const unavailable = await app.inject('/health/ready'); expect(unavailable.statusCode).toBe(503); expect(unavailable.json()).toEqual({status:'not_ready'});
   });
   it('registers an owner-linked device with a one-time credential and supports rotation and revocation', async () => {
-    const created = await app.inject({ method:'POST', url:'/v1/devices', headers:{authorization:'Bearer valid-user-token'}, payload:{name:'Garage tank'} });
+    const created = await app.inject({ method:'POST', url:'/v1/devices', headers:{authorization:'Bearer valid-user-token','idempotency-key':'setup-session-0001'}, payload:{name:'Garage tank'} });
     expect(created.statusCode).toBe(201);
     const { device, provisioning } = created.json();
     expect(device.name).toBe('Garage tank'); expect(provisioning.deviceToken).toHaveLength(43);
@@ -73,7 +79,19 @@ describe('HyperFlow API foundation', () => {
     expect(rotated.statusCode).toBe(200); expect(rotated.json().provisioning.deviceToken).not.toBe(provisioning.deviceToken);
     const revoked = await app.inject({method:'POST',url:`/v1/devices/${device.id}/revoke`,headers:{authorization:'Bearer valid-user-token'}});
     expect(revoked.json().revoked).toBe(true);
+    expect((await app.inject({ method:'POST', url:'/v1/devices', headers:{authorization:'Bearer valid-user-token','idempotency-key':'setup-session-0001'}, payload:{name:'Garage tank'} })).statusCode).toBe(409);
     expect((await app.inject({url:'/v1/device/commands/next',headers:{'x-device-id':device.id,'x-device-token':rotated.json().provisioning.deviceToken}})).statusCode).toBe(401);
+  });
+  it('reuses a registration when setup switches transports and rotates the retry credential', async () => {
+    const headers={authorization:'Bearer valid-user-token','idempotency-key':'same-setup-0001'};
+    const first=await app.inject({method:'POST',url:'/v1/devices',headers,payload:{name:'Kitchen'}});
+    const retry=await app.inject({method:'POST',url:'/v1/devices',headers,payload:{name:'Kitchen'}});
+    expect(first.statusCode).toBe(201); expect(retry.statusCode).toBe(200);
+    expect(retry.json().device.id).toBe(first.json().device.id);
+    expect(retry.json().provisioning.deviceToken).not.toBe(first.json().provisioning.deviceToken);
+    expect(store.devicesById.size).toBe(2); // the original fixture plus one registration
+    expect(store.devicesById.get(first.json().device.id)?.credentialHash).toBe(hash(retry.json().provisioning.deviceToken));
+    expect((await app.inject({method:'POST',url:'/v1/devices',headers:{authorization:'Bearer valid-user-token'},payload:{name:'Missing key'}})).statusCode).toBe(400);
   });
   it('rejects unauthenticated and invalid Firebase user tokens', async () => {
     expect((await app.inject('/v1/me')).statusCode).toBe(401);

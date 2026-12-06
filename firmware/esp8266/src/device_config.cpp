@@ -14,6 +14,8 @@ bool loadDeviceConfig(DeviceConfig& c) {
   c.wifiPassword = doc["password"] | "";
   c.deviceId = doc["deviceId"] | "";
   c.deviceToken = doc["deviceToken"] | "";
+  c.setupSecret = doc["setupSecret"] | "";
+  c.pendingSetupSecret = doc["pendingSetupSecret"] | "";
   c.provisioned = doc["provisioned"] | false;
   c.floatPolarityVerified = doc["floatPolarityVerified"] | false;
   c.relayPolarityVerified = doc["relayPolarityVerified"] | false;
@@ -40,6 +42,8 @@ bool saveDeviceConfig(const DeviceConfig& c) {
   doc["password"] = c.wifiPassword;
   doc["deviceId"] = c.deviceId;
   doc["deviceToken"] = c.deviceToken;
+  doc["setupSecret"] = c.setupSecret;
+  doc["pendingSetupSecret"] = c.pendingSetupSecret;
   doc["provisioned"] = c.provisioned;
   doc["floatPolarityVerified"] = c.floatPolarityVerified;
   doc["relayPolarityVerified"] = c.relayPolarityVerified;
