@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
-import type { CommandRecord, DeviceRecord, Store } from '../src/types.js';
+import type { CommandRecord, DeviceDataSource, DeviceRecord, Store } from '../src/types.js';
 import { hash } from '../src/store.js';
 
 class MemoryStore implements Store {
@@ -10,6 +10,7 @@ class MemoryStore implements Store {
   registration = new Map<string, string>();
   readings = new Set<string>();
   notifications = new Set<string>();
+  storedSources: DeviceDataSource[] = [];
   registeredTokens = new Map<string, string[]>();
   readyOk = true;
   async ready() { if (!this.readyOk) throw new Error('backend detail remains internal'); return true; }
@@ -42,9 +43,9 @@ class MemoryStore implements Store {
     c.status = status; c.result = result; return c;
   }
   async expire(now: number) { let n=0; for (const c of this.commands.values()) if (c.expiresAt <= now && ['QUEUED','SENT','ACKNOWLEDGED'].includes(c.status)) { c.status='EXPIRED'; n++; } return n; }
-  async addReading(deviceId: string, readingId: string) { const k = `${deviceId}:${readingId}`; if (this.readings.has(k)) return false; this.readings.add(k); return true; }
-  async saveStatus() {}
-  async addDeviceEvent() { return true; }
+  async addReading(deviceId: string, readingId: string, _data: Record<string, unknown>, source: DeviceDataSource) { const k = `${deviceId}:${readingId}`; if (this.readings.has(k)) return false; this.readings.add(k); this.storedSources.push(source); return true; }
+  async saveStatus(_deviceId: string, _data: Record<string, unknown>, source: DeviceDataSource) { this.storedSources.push(source); }
+  async addDeviceEvent(_deviceId: string, _eventId: string, _data: Record<string, unknown>, source: DeviceDataSource) { this.storedSources.push(source); return true; }
   async addNotification(uid: string, eventId: string) { const k=`${uid}:${eventId}`; if (this.notifications.has(k)) return false; this.notifications.add(k); return true; }
   async markNotificationDelivered() {}
   async tokens(uid: string) { return (this.registeredTokens.get(uid) ?? []).map(token => ({ id: token, token })); }
@@ -122,6 +123,21 @@ describe('HyperFlow API foundation', () => {
     expect(bad.statusCode).toBe(400);
     const sim = await app.inject({ method:'POST', url:'/v1/device/telemetry', headers:{'x-device-id':'tank-1','x-device-token':'device-secret-12345678901234567890'}, payload:{protocolVersion:1,readingId:'reading-1234',timestamp:Date.now(),dataSource:'SIMULATED',levelPct:50,pumpStatus:'OFF',mode:'AUTO',floatSwitch:'NORMAL',ultrasonicStatus:'OK',uptimeSeconds:5} });
     expect(sim.statusCode).toBe(400);
+  });
+  it('accepts simulated telemetry only for a server-classified virtual device', async () => {
+    const virtualToken = 'virtual-device-secret-12345678901234567890';
+    store.devicesById.set('virtual-test-1', { id:'virtual-test-1', ownerUid:'owner-1', credentialHash:hash(virtualToken), name:'Virtual Test Device', deviceKind:'VIRTUAL', dataSource:'SIMULATED' });
+    const payload = { protocolVersion:1, readingId:'virtual-reading-1', bootId:'virtual-boot-01', timestamp:Date.now(), dataSource:'SIMULATED', levelPct:50, waterDistanceCm:110, tankVolumeLitres:250, pumpStatus:'UNKNOWN', relayOutputState:'OFF', pumpRequestedState:'OFF', mode:'AUTO', floatSwitch:'TRIPPED', overflowFloatState:'TRIPPED', sourceLowFloatState:'NORMAL', safetyState:'BLOCKED', ultrasonicStatus:'OK', uptimeSeconds:5, event:{id:'virtual-event-01',category:'OVERFLOW_WARNING',message:'Virtual overflow trip'} };
+    const headers = { 'x-device-id':'virtual-test-1', 'x-device-token':virtualToken };
+    const accepted = await app.inject({ method:'POST', url:'/v1/device/telemetry', headers, payload });
+    expect(accepted.statusCode).toBe(202);
+    expect(accepted.json()).toMatchObject({ accepted:true, dataSource:'SIMULATED' });
+    expect(store.storedSources).toEqual(['SIMULATED','SIMULATED','SIMULATED']);
+    expect(store.notifications.size).toBe(0);
+    const impersonation = await app.inject({ method:'POST', url:'/v1/device/telemetry', headers, payload:{ ...payload, readingId:'virtual-reading-2', dataSource:'HARDWARE' } });
+    expect(impersonation.statusCode).toBe(403);
+    const physicalImpersonation = await app.inject({ method:'POST', url:'/v1/device/telemetry', headers:{ 'x-device-id':'tank-1', 'x-device-token':'device-secret-12345678901234567890' }, payload:{ ...payload, readingId:'virtual-reading-3', dataSource:'SIMULATED' } });
+    expect(physicalImpersonation.statusCode).toBe(403);
   });
   it('uses separate device credentials and rejects invalid credentials', async () => {
     const res = await app.inject({ method:'POST', url:'/v1/device/telemetry', headers:{'x-device-id':'tank-1','x-device-token':'wrong-device-secret-wrong'}, payload:{protocolVersion:1,readingId:'reading-1234',timestamp:Date.now(),dataSource:'HARDWARE',levelPct:50,pumpStatus:'OFF',mode:'AUTO',floatSwitch:'NORMAL',ultrasonicStatus:'OK',uptimeSeconds:5} });

@@ -12,6 +12,7 @@
     "test": "vitest run tests/api.test.ts",
     "test:rules": "vitest run tests/rules.test.ts",
     "build": "tsc",
+    "virtual:device": "node scripts/virtual-device.mjs",
     "start": "node dist/server.js"
   },
   "dependencies": {

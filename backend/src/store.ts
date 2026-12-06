@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import type { CommandRecord, DeviceRecord, Store } from './types.js';
+import type { CommandRecord, DeviceDataSource, DeviceRecord, Store } from './types.js';
 import { FieldValue, getFirestore, Timestamp } from 'firebase-admin/firestore';
 
 export const hash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -32,6 +32,7 @@ export class FirestoreStore implements Store {
       tx.create(ref, {
       ownerUid: device.ownerUid,
       name: device.name,
+      deviceKind: 'HARDWARE',
       registeredAt: FieldValue.serverTimestamp(),
       lastSeenAt: null,
       revokedAt: null,
@@ -59,7 +60,7 @@ export class FirestoreStore implements Store {
         return { deviceId: existingId, created: false };
       }
       tx.create(requested, {
-        ownerUid: device.ownerUid, name: device.name, registeredAt: FieldValue.serverTimestamp(),
+        ownerUid: device.ownerUid, name: device.name, deviceKind: 'HARDWARE', registeredAt: FieldValue.serverTimestamp(),
         lastSeenAt: null, revokedAt: null, status: null, dataSource: 'HARDWARE', protocolVersion: 1,
         configuration: { mode: 'AUTO', pumpOnPct: 25, pumpOffPct: 90, maxRuntimeSeconds: 2700, telemetryIntervalSeconds: 5, heartbeatIntervalSeconds: 15 }
       });
@@ -118,33 +119,33 @@ export class FirestoreStore implements Store {
     const pending = snap.docs.filter(d => ['QUEUED','SENT','ACKNOWLEDGED'].includes(d.get('status')));
     const batch = this.db.batch(); pending.forEach(d => batch.update(d.ref, { status: 'EXPIRED', updatedAt: FieldValue.serverTimestamp() })); await batch.commit(); return pending.length;
   }
-  async addReading(deviceId: string, readingId: string, data: Record<string, unknown>) {
+  async addReading(deviceId: string, readingId: string, data: Record<string, unknown>, dataSource: DeviceDataSource) {
     const ref = this.db.doc(`devices/${deviceId}/readings/${readingId}`);
-    return this.db.runTransaction(async tx => { const old = await tx.get(ref); if (old.exists) return false; tx.create(ref, { ...data, receivedAt: FieldValue.serverTimestamp(), dataSource: 'HARDWARE' }); return true; });
+    return this.db.runTransaction(async tx => { const old = await tx.get(ref); if (old.exists) return false; tx.create(ref, { ...data, receivedAt: FieldValue.serverTimestamp(), dataSource }); return true; });
   }
-  async saveStatus(deviceId: string, data: Record<string, unknown>) {
+  async saveStatus(deviceId: string, data: Record<string, unknown>, dataSource: DeviceDataSource) {
     const ref = this.db.doc(`devices/${deviceId}/status/latest`);
     const deviceRef = this.db.doc(`devices/${deviceId}`);
     const incomingTimestamp = typeof data.timestamp === 'number' ? data.timestamp : 0;
     await this.db.runTransaction(async tx => {
       const old = await tx.get(ref);
       if (old.exists && typeof old.get('timestamp') === 'number' && old.get('timestamp') > incomingTimestamp) return;
-      const latest: Record<string, unknown> = { ...data, updatedAt: FieldValue.serverTimestamp(), dataSource: 'HARDWARE' };
+      const latest: Record<string, unknown> = { ...data, updatedAt: FieldValue.serverTimestamp(), dataSource };
       if (data.ultrasonicStatus !== 'OK') {
         latest.levelPct = FieldValue.delete();
         latest.waterDistanceCm = FieldValue.delete();
         latest.tankVolumeLitres = FieldValue.delete();
       }
       tx.set(ref, latest, { merge: true });
-      tx.set(deviceRef, { lastSeenAt: FieldValue.serverTimestamp(), firmwareVersion: data.firmwareVersion ?? null, status: { ...data, dataSource: 'HARDWARE' } }, { merge: true });
+      tx.set(deviceRef, { lastSeenAt: FieldValue.serverTimestamp(), firmwareVersion: data.firmwareVersion ?? null, status: { ...data, dataSource } }, { merge: true });
     });
   }
-  async addDeviceEvent(deviceId: string, eventId: string, data: Record<string, unknown>) {
+  async addDeviceEvent(deviceId: string, eventId: string, data: Record<string, unknown>, dataSource: DeviceDataSource) {
     const ref = this.db.doc(`devices/${deviceId}/events/${eventId}`);
     return this.db.runTransaction(async tx => {
       const old = await tx.get(ref); if (old.exists) return false;
-      tx.create(ref, { ...data, eventId, createdAt: FieldValue.serverTimestamp(), dataSource: 'HARDWARE' });
-      if (data.isAlert === true) tx.create(this.db.doc(`devices/${deviceId}/alerts/${eventId}`), { ...data, eventId, createdAt: FieldValue.serverTimestamp(), dataSource: 'HARDWARE', resolved: false });
+      tx.create(ref, { ...data, eventId, createdAt: FieldValue.serverTimestamp(), dataSource });
+      if (data.isAlert === true) tx.create(this.db.doc(`devices/${deviceId}/alerts/${eventId}`), { ...data, eventId, createdAt: FieldValue.serverTimestamp(), dataSource, resolved: false });
       return true;
     });
   }

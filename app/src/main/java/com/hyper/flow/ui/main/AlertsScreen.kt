@@ -89,8 +89,10 @@ private fun HardwareAlertsScreen(
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = HfColors.Aqua) }
             Text("Hardware alerts", color = HfColors.TextPrimary, style = MaterialTheme.typography.headlineMedium)
         }
-        Text(if (cloudState == CloudState.CONNECTED) "REAL HARDWARE · Firestore" else "Cloud unavailable · showing last known hardware safety data", color = if (cloudState == CloudState.CONNECTED) HfColors.Aqua else HfColors.Warning)
-        devices.filterNot { it.revoked }.forEach { FilterChip(selectedId == it.id, { onSelect(it.id) }, label = { Text(it.name) }) }
+        val selectedDevice = devices.firstOrNull { it.id == selectedId }
+        val sourceLabel = if (selectedDevice?.deviceKind == "VIRTUAL") "VIRTUAL DEVICE — SIMULATED HARDWARE" else "REAL HARDWARE"
+        Text(if (cloudState == CloudState.CONNECTED) "$sourceLabel · Firestore" else "Cloud unavailable · showing last known $sourceLabel safety data", color = if (selectedDevice?.deviceKind == "VIRTUAL") HfColors.Warning else if (cloudState == CloudState.CONNECTED) HfColors.Aqua else HfColors.Warning)
+        devices.filterNot { it.revoked }.forEach { FilterChip(selectedId == it.id, { onSelect(it.id) }, label = { Text(if (it.deviceKind == "VIRTUAL") "Virtual · ${it.name}" else it.name) }) }
         HfCard(Modifier.fillMaxWidth()) {
             Text("Current device faults", color = HfColors.TextPrimary, style = MaterialTheme.typography.titleMedium)
             if (faults.isEmpty()) Text("No active fault codes reported by the physical device.", color = HfColors.Success)

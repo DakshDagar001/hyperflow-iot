@@ -18,7 +18,7 @@ const ackBody = z.object({ status: z.enum(['ACKNOWLEDGED','COMPLETED','REJECTED'
 const tokenBody = z.object({ token: z.string().min(40).max(4096) });
 const deviceRegistration = z.object({ name: z.string().trim().min(1).max(80) });
 const deviceConfiguration = z.object({ mode: z.enum(['AUTO','MANUAL']), pumpOnPct: z.number().int().min(1).max(98), pumpOffPct: z.number().int().min(2).max(99), maxRuntimeSeconds: z.number().int().min(60).max(86_400), telemetryIntervalSeconds: z.number().int().min(5).max(60).default(5), heartbeatIntervalSeconds: z.number().int().min(15).max(300).default(15) }).refine(c => c.pumpOnPct < c.pumpOffPct, 'pumpOnPct must be below pumpOffPct');
-const telemetry = z.object({ protocolVersion: z.literal(1), readingId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/), bootId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional(), sequenceNumber: z.number().int().nonnegative().optional(), firmwareVersion: z.string().min(1).max(40).optional(), timestamp: z.number().int().positive().refine(t => t >= Date.now() - 14 * 86_400_000 && t <= Date.now() + 300_000), dataSource: z.literal('HARDWARE'), levelPct: z.number().min(0).max(100).optional(), waterDistanceCm: z.number().min(1).max(450).optional(), tankVolumeLitres: z.number().min(0).max(10_000_000).optional(), pumpStatus: z.enum(['ON','OFF','UNKNOWN']), relayOutputState: z.enum(['ON','OFF']).optional(), pumpRequestedState: z.enum(['ON','OFF']).optional(), mode: z.enum(['AUTO','MANUAL']), floatSwitch: z.enum(['NORMAL','TRIPPED','FAULT','UNKNOWN']), overflowFloatState: z.enum(['NORMAL','TRIPPED','FAULT','UNKNOWN']).optional(), sourceLowFloatState: z.enum(['NORMAL','TRIPPED','FAULT','UNKNOWN']).optional(), safetyState: z.enum(['READY','BLOCKED','FAULT']).optional(), faultCodes: z.array(z.string().regex(/^[A-Z0-9_]{1,48}$/)).max(16).optional(), ultrasonicStatus: z.enum(['OK','FAULT','MISSING']), uptimeSeconds: z.number().int().nonnegative(), wifiRssi: z.number().int().min(-127).max(0).optional(), event: z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/), category: z.enum(['LOW_WATER','CRITICAL_LOW_WATER','HIGH_WATER','OVERFLOW_WARNING','SOURCE_TANK_EMPTY','PUMP_STARTED','PUMP_STOPPED','PUMP_RUNTIME_EXCEEDED','SENSOR_FAILURE','DEVICE_DISCONNECTED','DEVICE_RECONNECTED','SAFETY_EVENT']), message: z.string().max(240) }).optional() }).refine(d => d.ultrasonicStatus !== 'OK' || (d.levelPct !== undefined && d.waterDistanceCm !== undefined), 'Valid sensor data requires a measured level and distance');
+const telemetry = z.object({ protocolVersion: z.literal(1), readingId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/), bootId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional(), sequenceNumber: z.number().int().nonnegative().optional(), firmwareVersion: z.string().min(1).max(40).optional(), timestamp: z.number().int().positive().refine(t => t >= Date.now() - 14 * 86_400_000 && t <= Date.now() + 300_000), dataSource: z.enum(['HARDWARE','SIMULATED']), levelPct: z.number().min(0).max(100).optional(), waterDistanceCm: z.number().min(1).max(450).optional(), tankVolumeLitres: z.number().min(0).max(10_000_000).optional(), pumpStatus: z.enum(['ON','OFF','UNKNOWN']), relayOutputState: z.enum(['ON','OFF']).optional(), pumpRequestedState: z.enum(['ON','OFF']).optional(), mode: z.enum(['AUTO','MANUAL']), floatSwitch: z.enum(['NORMAL','TRIPPED','FAULT','UNKNOWN']), overflowFloatState: z.enum(['NORMAL','TRIPPED','FAULT','UNKNOWN']).optional(), sourceLowFloatState: z.enum(['NORMAL','TRIPPED','FAULT','UNKNOWN']).optional(), safetyState: z.enum(['READY','BLOCKED','FAULT']).optional(), faultCodes: z.array(z.string().regex(/^[A-Z0-9_]{1,48}$/)).max(16).optional(), ultrasonicStatus: z.enum(['OK','FAULT','MISSING']), uptimeSeconds: z.number().int().nonnegative(), wifiRssi: z.number().int().min(-127).max(0).optional(), event: z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/), category: z.enum(['LOW_WATER','CRITICAL_LOW_WATER','HIGH_WATER','OVERFLOW_WARNING','SOURCE_TANK_EMPTY','PUMP_STARTED','PUMP_STOPPED','PUMP_RUNTIME_EXCEEDED','SENSOR_FAILURE','DEVICE_DISCONNECTED','DEVICE_RECONNECTED','SAFETY_EVENT']), message: z.string().max(240) }).optional() }).refine(d => d.ultrasonicStatus !== 'OK' || (d.levelPct !== undefined && d.waterDistanceCm !== undefined), 'Valid sensor data requires a measured level and distance');
 
 export function buildApp(options: Options): FastifyInstance {
   const app = Fastify({
@@ -127,16 +127,19 @@ export function buildApp(options: Options): FastifyInstance {
   app.post('/v1/device/telemetry', { preHandler: deviceAuth }, async (req, reply) => {
     const body = telemetry.parse(req.body); const device = await options.store.device(req.deviceId!);
     if (!device) throw app.httpErrors.unauthorized('Invalid device credential');
+    const deviceKind = device.deviceKind ?? 'HARDWARE';
+    const dataSource = deviceKind === 'VIRTUAL' ? 'SIMULATED' : 'HARDWARE';
+    if (body.dataSource !== dataSource) throw app.httpErrors.forbidden('Telemetry source does not match trusted device classification');
     const { event, ...reading } = body;
-    const saved = await options.store.addReading(device.id, body.readingId, reading);
+    const saved = await options.store.addReading(device.id, body.readingId, reading, dataSource);
     if (!saved) return reply.code(200).send({ accepted: true, duplicate: true });
     if (event) {
       const isAlert = ['LOW_WATER','CRITICAL_LOW_WATER','HIGH_WATER','OVERFLOW_WARNING','SOURCE_TANK_EMPTY','PUMP_RUNTIME_EXCEEDED','SENSOR_FAILURE','DEVICE_DISCONNECTED','SAFETY_EVENT'].includes(event.category);
-      await options.store.addDeviceEvent(device.id, event.id, { ...event, isAlert });
-      await notify(options, device.ownerUid, device.id, event.id, event.category, event.message);
+      await options.store.addDeviceEvent(device.id, event.id, { ...event, isAlert }, dataSource);
+      if (dataSource === 'HARDWARE') await notify(options, device.ownerUid, device.id, event.id, event.category, event.message);
     }
-    await options.store.saveStatus(device.id, reading);
-    return reply.code(202).send({ accepted: true, duplicate: false, dataSource: 'HARDWARE' });
+    await options.store.saveStatus(device.id, reading, dataSource);
+    return reply.code(202).send({ accepted: true, duplicate: false, dataSource });
   });
   app.get('/v1/device/commands/next', { preHandler: async req => {
     const token = req.headers['x-device-token']; const deviceId = req.headers['x-device-id'];

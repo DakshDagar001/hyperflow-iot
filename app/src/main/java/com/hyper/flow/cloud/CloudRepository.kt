@@ -1,5 +1,7 @@
 package com.hyper.flow.cloud
 
+import com.hyper.flow.BuildConfig
+
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
@@ -37,7 +39,7 @@ internal fun resolveCloudState(configured: Boolean, online: Boolean, signedIn: B
     else -> CloudState.CONNECTING
 }
 
-data class CloudDevice(val id: String, val name: String, val dataSource: String, val lastSeenMs: Long? = null, val revoked: Boolean = false)
+data class CloudDevice(val id: String, val name: String, val dataSource: String, val deviceKind: String = "HARDWARE", val lastSeenMs: Long? = null, val revoked: Boolean = false)
 data class DeviceProvisioning(val id: String, val name: String, val token: String)
 data class HardwareStatus(
     val updatedAtMs: Long?, val timestampMs: Long?, val firmwareVersion: String?, val levelPct: Double?,
@@ -178,7 +180,12 @@ class CloudRepository(context: Context) {
         val registration: ListenerRegistration = store.collection("devices").whereEqualTo("ownerUid", uid)
             .addSnapshotListener { snapshot: QuerySnapshot?, error ->
                 if (error != null) { firestoreReachable.value = false; trySend(emptyList()) }
-                else { firestoreReachable.value = true; trySend(snapshot?.documents.orEmpty().map { d -> CloudDevice(d.id, d.getString("name") ?: d.id, d.getString("dataSource") ?: "HARDWARE", d.getTimestamp("lastSeenAt")?.toDate()?.time, d.get("revokedAt") != null) }) }
+                else {
+                    firestoreReachable.value = true
+                    val devices = snapshot?.documents.orEmpty().map { d -> CloudDevice(d.id, d.getString("name") ?: d.id, d.getString("dataSource") ?: "HARDWARE", d.getString("deviceKind") ?: "HARDWARE", d.getTimestamp("lastSeenAt")?.toDate()?.time, d.get("revokedAt") != null) }
+                        .filter { BuildConfig.DEBUG || it.deviceKind != "VIRTUAL" }
+                    trySend(devices)
+                }
             }
         awaitClose { registration.remove() }
     } }
@@ -193,7 +200,9 @@ class CloudRepository(context: Context) {
                 else {
                     firestoreReachable.value = true
                     val d = snapshot?.data
-                    if (d == null || d["dataSource"] != "HARDWARE") trySend(null)
+                    val source = d?.get("dataSource")
+                    val trustedVirtual = BuildConfig.DEBUG && d?.get("deviceKind") == "VIRTUAL" && source == "SIMULATED"
+                    if (d == null || (source != "HARDWARE" && !trustedVirtual)) trySend(null)
                     else trySend(HardwareStatus(
                         updatedAtMs = (d["updatedAt"] as? com.google.firebase.Timestamp)?.toDate()?.time,
                         timestampMs = (d["timestamp"] as? Number)?.toLong(),
@@ -233,7 +242,7 @@ class CloudRepository(context: Context) {
                 if (error != null) { firestoreReachable.value = false; trySend(emptyList()) }
                 else {
                     firestoreReachable.value = true
-                    trySend(snapshot?.documents.orEmpty().filter { it.getString("dataSource") == "HARDWARE" }.mapNotNull { d ->
+                    trySend(snapshot?.documents.orEmpty().filter { it.getString("dataSource") == "HARDWARE" || (BuildConfig.DEBUG && it.getString("dataSource") == "SIMULATED") }.mapNotNull { d ->
                         val timestamp = (d.get("timestamp") as? Number)?.toLong() ?: return@mapNotNull null
                         HardwareReading(timestamp, (d.get("levelPct") as? Number)?.toDouble(), (d.get("waterDistanceCm") as? Number)?.toDouble(), d.getString("relayOutputState"), d.getString("pumpStatus"), d.getString("ultrasonicStatus"), (d.get("faultCodes") as? List<*>)?.mapNotNull { it as? String }.orEmpty())
                     })
@@ -251,7 +260,7 @@ class CloudRepository(context: Context) {
                 if (error != null) { firestoreReachable.value = false; trySend(emptyList()) }
                 else {
                     firestoreReachable.value = true
-                    trySend(snapshot?.documents.orEmpty().filter { it.getString("dataSource") == "HARDWARE" }.map { d ->
+                    trySend(snapshot?.documents.orEmpty().filter { it.getString("dataSource") == "HARDWARE" || (BuildConfig.DEBUG && it.getString("dataSource") == "SIMULATED") }.map { d ->
                         HardwareEvent(d.id, d.getTimestamp("createdAt")?.toDate()?.time, d.getString("category") ?: "SAFETY_EVENT", d.getString("message") ?: "", d.getBoolean("isAlert") == true)
                     })
                 }

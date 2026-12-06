@@ -175,18 +175,23 @@ private fun CloudPumpCard(cloudVm: CloudViewModel) {
     val controlsEnabled = online && current != null
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         HfCard(Modifier.fillMaxWidth()) {
-            Text("REAL HARDWARE · CLOUD COMMANDS", color = HfColors.Aqua, fontWeight = FontWeight.Bold)
-            if (devices.isEmpty()) Text("No paired physical device. Add one in Settings. Demo data is separate.", color = HfColors.TextMuted)
+            Text(if (current?.deviceKind == "VIRTUAL") "VIRTUAL DEVICE — SIMULATED HARDWARE" else "REAL HARDWARE · CLOUD COMMANDS", color = if (current?.deviceKind == "VIRTUAL") HfColors.Warning else HfColors.Aqua, fontWeight = FontWeight.Bold)
+            if (devices.isEmpty()) Text("No paired device. Add one in Settings. Demo data is separate.", color = HfColors.TextMuted)
             devices.filterNot { it.revoked }.forEach { device ->
-                FilterChip(selectedDeviceId == device.id, { cloudVm.selectDevice(device.id) }, label = { Text(device.name) })
+                FilterChip(selectedDeviceId == device.id, { cloudVm.selectDevice(device.id) }, label = { Text(if (device.deviceKind == "VIRTUAL") "Virtual · ${device.name}" else device.name) })
             }
             Text(if (controlsEnabled) "Device online · commands enabled" else "Device/cloud unavailable or stale · remote controls disabled", color = if (controlsEnabled) HfColors.Success else HfColors.Warning)
-            Text("Confirmed relay output: ${status?.relayOutputState ?: "unknown"} · motor operation: ${status?.pumpStatus ?: "unknown"}", color = HfColors.TextPrimary)
-            Text("An accepted command is not a running motor. Without a current or flow sensor, only relay output can be confirmed.", color = HfColors.TextMuted, fontSize = 12.sp)
+            if (current?.deviceKind == "VIRTUAL") {
+                Text("Simulated relay output: ${status?.relayOutputState ?: "unknown"} · no physical motor is connected", color = HfColors.Warning)
+                Text("Virtual Device — Simulated Hardware. State and command results are software simulation only.", color = HfColors.TextMuted, fontSize = 12.sp)
+            } else {
+                Text("Confirmed relay output: ${status?.relayOutputState ?: "unknown"} · motor operation: ${status?.pumpStatus ?: "unknown"}", color = HfColors.TextPrimary)
+                Text("An accepted command is not a running motor. Without a current or flow sensor, only relay output can be confirmed.", color = HfColors.TextMuted, fontSize = 12.sp)
+            }
         }
         if (current != null) {
             HfCard(Modifier.fillMaxWidth()) {
-                Text("Physical pump controls", color = HfColors.TextPrimary, fontWeight = FontWeight.SemiBold)
+                Text(if (current.deviceKind == "VIRTUAL") "Simulated pump controls" else "Physical pump controls", color = HfColors.TextPrimary, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("AUTO", "MANUAL").forEach { mode ->
                         FilterChip(selected = status?.pumpMode == mode, enabled = controlsEnabled,
@@ -194,13 +199,13 @@ private fun CloudPumpCard(cloudVm: CloudViewModel) {
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(enabled = controlsEnabled && status?.safetyState == "READY", onClick = { cloudVm.requestPump(true) }, modifier = Modifier.weight(1f)) { Text("Request ON") }
+                    Button(enabled = controlsEnabled && (current.deviceKind == "VIRTUAL" || status?.safetyState == "READY"), onClick = { cloudVm.requestPump(true) }, modifier = Modifier.weight(1f)) { Text(if (current.deviceKind == "VIRTUAL") "Simulate ON request" else "Request ON") }
                     OutlinedButton(enabled = controlsEnabled, onClick = { cloudVm.requestPump(false) }, modifier = Modifier.weight(1f)) { Text("Request OFF") }
                 }
                 error?.let { Text(it, color = HfColors.Danger) }
                 command?.let {
                     val terminal = it.status in setOf("COMPLETED", "REJECTED", "FAILED", "EXPIRED")
-                    Text("Command ${it.status.lowercase()} · ${it.id.take(8)}", color = if (terminal && it.status != "COMPLETED") HfColors.Warning else HfColors.TextPrimary)
+                    Text("${if (current?.deviceKind == "VIRTUAL") "Virtual result · " else "Command "}${it.status.lowercase()} · ${it.id.take(8)}", color = if (terminal && it.status != "COMPLETED") HfColors.Warning else HfColors.TextPrimary)
                     it.result?.let { result -> Text(result, color = HfColors.TextMuted) }
                     if (it.status == "COMPLETED") Text("Completed by device. Verify the latest relay-output telemetry above.", color = HfColors.Success)
                     else if (!terminal) Text("Waiting for device acknowledgement; physical output has not been confirmed.", color = HfColors.Warning)

@@ -325,7 +325,7 @@ private fun HardwareDashboardCard(
     val online = ageMs != null && ageMs < 20_000 && cloudState == CloudState.CONNECTED
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         HfCard(Modifier.fillMaxWidth()) {
-            Text("REAL HARDWARE", color = HfColors.Aqua, fontWeight = FontWeight.Bold)
+            Text(if (selected?.deviceKind == "VIRTUAL") "VIRTUAL DEVICE — SIMULATED HARDWARE" else "REAL HARDWARE", color = if (selected?.deviceKind == "VIRTUAL") HfColors.Warning else HfColors.Aqua, fontWeight = FontWeight.Bold)
             Text(when {
                 cloudState == CloudState.OFFLINE -> "Cloud offline · showing last confirmed hardware data"
                 cloudState == CloudState.SYNC_FAILED -> "Backend/Firestore unavailable · last data may be stale"
@@ -335,7 +335,7 @@ private fun HardwareDashboardCard(
             }, color = if (online) HfColors.Success else HfColors.Warning)
             if (devices.isEmpty()) Text("Add a device in Settings. Demo Mode values are kept local and never uploaded as hardware.", color = HfColors.TextMuted)
             devices.filterNot { it.revoked }.forEach { device ->
-                FilterChip(selectedDeviceId == device.id, { onSelect(device.id) }, label = { Text(device.name) })
+                FilterChip(selectedDeviceId == device.id, { onSelect(device.id) }, label = { Text(if (device.deviceKind == "VIRTUAL") "Virtual · ${device.name}" else device.name) })
             }
         }
         if (status != null) {
@@ -344,12 +344,12 @@ private fun HardwareDashboardCard(
                 Text("Measured distance ${status.distanceCm?.let { "%.1f cm".format(it) } ?: "unavailable"} · volume ${status.volumeLitres?.let { "%.1f L".format(it) } ?: "not configured"}", color = HfColors.TextMuted)
                 Text("Sensor ${status.ultrasonicStatus ?: "unknown"} · overflow ${status.overflowFloatState ?: "unknown"} · source ${status.sourceLowFloatState ?: "unknown"}", color = HfColors.TextMuted)
                 Text("Mode ${status.pumpMode ?: "unknown"} · relay output ${status.relayOutputState ?: "unknown"}", color = HfColors.TextPrimary)
-                Text(if (status.pumpStatus == "UNKNOWN") "Motor operation unverified (no current/flow sensor)" else "Pump status ${status.pumpStatus ?: "unknown"}", color = HfColors.Warning)
+                Text(if (selected?.deviceKind == "VIRTUAL") "Simulated relay only · no physical motor is connected" else if (status.pumpStatus == "UNKNOWN") "Motor operation unverified (no current/flow sensor)" else "Pump status ${status.pumpStatus ?: "unknown"}", color = HfColors.Warning)
                 if (status.faultCodes.isNotEmpty()) Text("Safety shutdown/fault: ${status.faultCodes.joinToString()}", color = HfColors.Danger)
                 Text("Firmware ${status.firmwareVersion ?: "unknown"} · Wi-Fi ${status.wifiRssi?.let { "$it dBm" } ?: "unknown"}", color = HfColors.TextMuted, fontSize = 12.sp)
             }
         } else if (selected != null) {
-            HfCard(Modifier.fillMaxWidth()) { Text("Waiting for an authenticated hardware status document. No simulated reading is shown.", color = HfColors.TextMuted) }
+            HfCard(Modifier.fillMaxWidth()) { Text(if (selected.deviceKind == "VIRTUAL") "Waiting for the authenticated virtual-device status document." else "Waiting for an authenticated hardware status document. No simulated reading is shown.", color = HfColors.TextMuted) }
         }
     }
 }

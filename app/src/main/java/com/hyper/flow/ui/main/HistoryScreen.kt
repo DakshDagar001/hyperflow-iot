@@ -150,7 +150,9 @@ private fun HardwareHistoryScreen(
     val fmt = remember { SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Hardware history", color = HfColors.TextPrimary, style = MaterialTheme.typography.headlineMedium)
-        Text(if (cloudState == CloudState.CONNECTED) "REAL HARDWARE · live Firestore history" else "REAL HARDWARE · cloud unavailable · cached values may be stale", color = if (cloudState == CloudState.CONNECTED) HfColors.Aqua else HfColors.Warning)
+        val selectedDevice = devices.firstOrNull { it.id == selectedId }
+        val sourceLabel = if (selectedDevice?.deviceKind == "VIRTUAL") "VIRTUAL DEVICE — SIMULATED HARDWARE" else "REAL HARDWARE"
+        Text(if (cloudState == CloudState.CONNECTED) "$sourceLabel · live Firestore history" else "$sourceLabel · cloud unavailable · cached values may be stale", color = if (selectedDevice?.deviceKind == "VIRTUAL") HfColors.Warning else if (cloudState == CloudState.CONNECTED) HfColors.Aqua else HfColors.Warning)
         devices.filterNot { it.revoked }.forEach { FilterChip(selectedId == it.id, { onSelect(it.id) }, label = { Text(it.name) }) }
         HfCard(Modifier.fillMaxWidth()) {
             Text("Measured readings", color = HfColors.TextPrimary, style = MaterialTheme.typography.titleMedium)
