@@ -22,7 +22,9 @@ import com.hyper.flow.BuildConfig
 import com.hyper.flow.cloud.CloudViewModel
 import com.hyper.flow.data.AppPrefs
 import com.hyper.flow.data.SettingsRepository
+import com.hyper.flow.device.SetupMode
 import com.hyper.flow.device.SimulatedDevice
+import com.hyper.flow.device.UsbActionMode
 import com.hyper.flow.ui.auth.LoginScreen
 import com.hyper.flow.ui.auth.SignupScreen
 import com.hyper.flow.ui.dashboard.rememberAnimationsEnabled
@@ -39,6 +41,7 @@ object Route {
     const val Login = "login"
     const val Signup = "signup"
     const val DeviceSetup = "device_setup"
+    const val UpdateWifi = "device_update_wifi"
     const val Home = "home"
 }
 
@@ -170,6 +173,8 @@ fun AppNav(prefs: AppPrefs) {
         composable(Route.DeviceSetup) {
             DeviceSetupScreen(
                 cloudVm = cloudVm,
+                initialMode = SetupMode.USB,
+                initialUsbAction = UsbActionMode.INITIAL_SETUP,
                 onContinue = {
                     if (!nav.popBackStack()) {
                         nav.goClearing(Route.Home, Route.DeviceSetup)
@@ -178,10 +183,24 @@ fun AppNav(prefs: AppPrefs) {
                 onLogout = { signOutCleanly(Route.DeviceSetup) },
             )
         }
+        composable(Route.UpdateWifi) {
+            DeviceSetupScreen(
+                cloudVm = cloudVm,
+                initialMode = SetupMode.USB,
+                initialUsbAction = UsbActionMode.UPDATE_WIFI,
+                onContinue = {
+                    if (!nav.popBackStack()) {
+                        nav.goClearing(Route.Home, Route.UpdateWifi)
+                    }
+                },
+                onLogout = { signOutCleanly(Route.UpdateWifi) },
+            )
+        }
         composable(Route.Home) {
             MainShell(
                 onLogout = { signOutCleanly(Route.Home) },
                 onPairDevice = { nav.navigate(Route.DeviceSetup) },
+                onUpdateWifi = { nav.navigate(Route.UpdateWifi) },
             )
         }
     }

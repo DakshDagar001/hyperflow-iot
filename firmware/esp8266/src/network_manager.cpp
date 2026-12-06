@@ -7,14 +7,25 @@
 
 namespace {
 constexpr char API_ROOT[] = "https://hyperflow-backend-rsox.onrender.com";
-constexpr uint16_t REQUEST_TIMEOUT_MS = 1500;
+// Render cold starts + BearSSL TLS handshake on 80 MHz ESP8266 need > 1.5s.
+constexpr uint16_t REQUEST_TIMEOUT_MS = 8000;
+constexpr uint32_t NTP_FAST_CHECK_MS = 1000;
+constexpr uint32_t NTP_SYNCED_CHECK_MS = 30000;
+
+void startWifiConnection(const DeviceConfig& config) {
+  if (config.wifiPassword.length() > 0) {
+    WiFi.begin(config.wifiSsid.c_str(), config.wifiPassword.c_str());
+  } else {
+    WiFi.begin(config.wifiSsid.c_str());
+  }
+}
 
 int postJson(const DeviceConfig& config, const String& path, const String& body, String* response = nullptr) {
   if (WiFi.status() != WL_CONNECTED) return -1;
   BearSSL::WiFiClientSecure client;
   BearSSL::X509List trust(GTS_ROOT_R4);
   client.setTrustAnchors(&trust);
-  client.setBufferSizes(512, 512);
+  client.setBufferSizes(2048, 1024);
   client.setTimeout(REQUEST_TIMEOUT_MS);
   HTTPClient http;
   http.setTimeout(REQUEST_TIMEOUT_MS);
@@ -34,7 +45,7 @@ int getJson(const DeviceConfig& config, const String& path, String& response) {
   BearSSL::WiFiClientSecure client;
   BearSSL::X509List trust(GTS_ROOT_R4);
   client.setTrustAnchors(&trust);
-  client.setBufferSizes(512, 512);
+  client.setBufferSizes(2048, 1024);
   client.setTimeout(REQUEST_TIMEOUT_MS);
   HTTPClient http;
   http.setTimeout(REQUEST_TIMEOUT_MS);
@@ -47,30 +58,87 @@ int getJson(const DeviceConfig& config, const String& path, String& response) {
   http.end();
   return code;
 }
-}
+}  // namespace
 
 void NetworkManager::begin(const DeviceConfig& config, bool keepProvisioningAp) {
   WiFi.persistent(false);
+  // Disable light-sleep to prevent intermittent drops on Android mobile hotspots and routers.
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);
   WiFi.mode(keepProvisioningAp ? WIFI_AP_STA : WIFI_STA);
-  WiFi.setAutoReconnect(false);
-  WiFi.begin(config.wifiSsid.c_str(), config.wifiPassword.c_str());
-  configTime(0, 0, "time.google.com", "pool.ntp.org");
+  WiFi.setAutoReconnect(true);
+
+  wasEverConnected_ = false;
+  wasConnectedLastTick_ = false;
+  pendingReconnectEvent_ = false;
+  backendAuthRejected_ = false;
+  lastHttpStatus_ = 0;
+  retryDelayMs_ = HyperFlow::WIFI_INITIAL_RETRY_MS;
+  timeSynced_ = false;
+  nextTimeCheckMs_ = 0;
   bootId_ = String(ESP.getChipId(), HEX) + "-" + String(micros(), HEX);
+
+  if (!config.provisioned || config.wifiSsid.length() == 0) {
+    wifiState_ = HyperFlow::WifiConnectionState::WifiNotConfigured;
+    WiFi.disconnect(false);
+    return;
+  }
+
+  wifiState_ = HyperFlow::WifiConnectionState::Connecting;
+  startWifiConnection(config);
+  // Give the initial Wi-Fi association + DHCP handshake a full window before any forced retry.
+  nextWifiAttemptMs_ = millis() + HyperFlow::WIFI_INITIAL_RETRY_MS;
+  configTime(0, 0, "time.google.com", "time.cloudflare.com", "pool.ntp.org");
+  Serial.printf("HyperFlow Wi-Fi: state=%s ssid=%s\n", HyperFlow::wifiStateCode(wifiState_), config.wifiSsid.c_str());
 }
 
 bool NetworkManager::connected() const { return WiFi.status() == WL_CONNECTED; }
 
 void NetworkManager::updateWifi(uint32_t now, const DeviceConfig& config) {
-  if (!connected() && static_cast<int32_t>(now - nextWifiAttemptMs_) >= 0) {
-    WiFi.disconnect();
-    WiFi.begin(config.wifiSsid.c_str(), config.wifiPassword.c_str());
-    nextWifiAttemptMs_ = now + retryDelayMs_;
-    retryDelayMs_ = retryDelayMs_ >= 30000 ? 60000 : retryDelayMs_ * 2;
+  const bool ssidConfigured = config.wifiSsid.length() > 0;
+  if (!config.provisioned || !ssidConfigured) {
+    wifiState_ = HyperFlow::WifiConnectionState::WifiNotConfigured;
+    return;
   }
-  if (connected()) retryDelayMs_ = 1000;
+
+  const wl_status_t raw = WiFi.status();
+  const bool isConnected = raw == WL_CONNECTED;
+  if (isConnected) {
+    if (wasEverConnected_ && !wasConnectedLastTick_) {
+      pendingReconnectEvent_ = true;
+    }
+    wasEverConnected_ = true;
+    wasConnectedLastTick_ = true;
+    retryDelayMs_ = HyperFlow::WIFI_INITIAL_RETRY_MS;
+  } else {
+    wasConnectedLastTick_ = false;
+  }
+
+  const HyperFlow::WifiConnectionState nextState = HyperFlow::resolveWifiConnectionState(
+      config.provisioned,
+      ssidConfigured,
+      isConnected,
+      raw == WL_WRONG_PASSWORD,
+      raw == WL_CONNECT_FAILED,
+      raw == WL_NO_SSID_AVAIL,
+      wasEverConnected_,
+      backendAuthRejected_);
+
+  if (nextState != wifiState_) {
+    wifiState_ = nextState;
+    // Never log passwords or device tokens; only log non-sensitive state and SSID.
+    Serial.printf("HyperFlow Wi-Fi: state=%s ssid=%s\n", HyperFlow::wifiStateCode(wifiState_), config.wifiSsid.c_str());
+  }
+
+  if (!isConnected && static_cast<int32_t>(now - nextWifiAttemptMs_) >= 0) {
+    WiFi.disconnect(false);
+    startWifiConnection(config);
+    retryDelayMs_ = HyperFlow::nextWifiRetryDelayMs(retryDelayMs_, wifiState_);
+    nextWifiAttemptMs_ = now + retryDelayMs_;
+  }
+
   if (static_cast<int32_t>(now - nextTimeCheckMs_) >= 0) {
     timeSynced_ = time(nullptr) > 1'700'000'000;
-    nextTimeCheckMs_ = now + 5000;
+    nextTimeCheckMs_ = now + (timeSynced_ ? NTP_SYNCED_CHECK_MS : NTP_FAST_CHECK_MS);
   }
 }
 
@@ -111,11 +179,15 @@ bool NetworkManager::submitTelemetry(const DeviceConfig& config, DeviceState& s)
   if (s.faults & FaultMaxRuntime) faults.add("PUMP_RUNTIME_EXCEEDED");
   if (s.faults & FaultRelayConfig) faults.add("RELAY_CONFIG_UNVERIFIED");
   if (s.faults & FaultNotTimeSynced) faults.add("TIME_NOT_SYNCED");
+
   String eventCategory;
   String eventMessage;
   const bool safetyChanged = s.faults != lastReportedFaults_;
   const bool relayChanged = relayReportInitialized_ && s.relayOn != relayReported_;
-  if (safetyChanged) {
+  if (pendingReconnectEvent_) {
+    eventCategory = "DEVICE_RECONNECTED";
+    eventMessage = "Controller reconnected to Wi-Fi and resumed backend heartbeats.";
+  } else if (safetyChanged) {
     if (s.faults & FaultOverflow) { eventCategory = "OVERFLOW_WARNING"; eventMessage = "Overflow input is unsafe; pump relay forced off."; }
     else if (s.faults & FaultSourceLow) { eventCategory = "SOURCE_TANK_EMPTY"; eventMessage = "Source-low input is unsafe; pump relay forced off."; }
     else if (s.faults & FaultMaxRuntime) { eventCategory = "PUMP_RUNTIME_EXCEEDED"; eventMessage = "Maximum run time reached; pump relay forced off and latched."; }
@@ -134,15 +206,35 @@ bool NetworkManager::submitTelemetry(const DeviceConfig& config, DeviceState& s)
   String body;
   serializeJson(doc, body);
   const int code = postJson(config, String(API_ROOT) + "/v1/device/telemetry", body);
+  lastHttpStatus_ = code;
+  if (code == 401 || code == 403) {
+    backendAuthRejected_ = true;
+    wifiState_ = HyperFlow::WifiConnectionState::AuthFailed;
+    Serial.println("HyperFlow Cloud: device authentication rejected by backend");
+    return false;
+  }
   const bool accepted = code >= 200 && code < 300;
-  if (accepted) { lastReportedFaults_ = s.faults; relayReported_ = s.relayOn; relayReportInitialized_ = true; }
+  if (accepted) {
+    backendAuthRejected_ = false;
+    pendingReconnectEvent_ = false;
+    lastReportedFaults_ = s.faults;
+    relayReported_ = s.relayOn;
+    relayReportInitialized_ = true;
+  }
   return accepted;
 }
 
 bool NetworkManager::pollCommand(const DeviceConfig& config, JsonDocument& command) {
   String response;
   const int code = getJson(config, String(API_ROOT) + "/v1/device/commands/next", response);
+  lastHttpStatus_ = code;
+  if (code == 401 || code == 403) {
+    backendAuthRejected_ = true;
+    wifiState_ = HyperFlow::WifiConnectionState::AuthFailed;
+    return false;
+  }
   if (code != 200 || deserializeJson(command, response) != DeserializationError::Ok) return false;
+  backendAuthRejected_ = false;
   return !command["command"].isNull();
 }
 

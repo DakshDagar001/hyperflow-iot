@@ -14,6 +14,7 @@
 #include "pump_controller.h"
 #include "safety_logic.h"
 #include "tank_sensor.h"
+#include "wifi_logic.h"
 
 namespace {
 constexpr uint32_t HEARTBEAT_STALE_MS = 20000;
@@ -25,6 +26,7 @@ TankSensor sensor;
 FloatSwitches floats;
 PumpController pump;
 NetworkManager network;
+HyperFlow::SerialLineAccumulator serialAccumulator;
 ESP8266WebServer provisionServer(80);
 WiFiUDP discoveryUdp;
 bool pairingWindowActive = false;
@@ -51,37 +53,47 @@ void startPairingWindow() {
   pairingWindowActive = true;
   pairingWindowStartedAt = millis();
   if (!pairingRoutesConfigured) {
-  provisionServer.on("/status", HTTP_GET, [] {
-    JsonDocument status;
-    status["stage"] = backendAuthenticated ? "AUTHENTICATED" : "PAIRING";
-    status["wifiConnected"] = WiFi.status() == WL_CONNECTED;
-    status["backendAuthenticated"] = backendAuthenticated;
-    String body; serializeJson(status, body); provisionServer.send(200, "application/json", body);
-  });
-  provisionServer.on("/claim", HTTP_POST, [] {
-    JsonDocument request;
-    if (!pairingWindowActive || WiFi.status() != WL_CONNECTED ||
-        deserializeJson(request, provisionServer.arg("plain")) != DeserializationError::Ok ||
-        String(request["deviceId"] | "").length() == 0 || String(request["deviceToken"] | "").length() < 40 ||
-        String(request["deviceToken"] | "").length() > 256) {
-      provisionServer.send(400, "application/json", "{\"accepted\":false,\"error\":\"Invalid pairing request\"}"); return;
-    }
-    DeviceConfig next = config;
-    next.deviceId = request["deviceId"].as<String>();
-    next.deviceToken = request["deviceToken"].as<String>();
-    next.mode = 0;
-    if (!saveDeviceConfig(next)) { provisionServer.send(500, "application/json", "{\"accepted\":false,\"error\":\"Pairing storage unavailable\"}"); return; }
-    config = next;
-    backendAuthenticated = false;
-    provisionServer.send(202, "application/json", "{\"accepted\":true,\"stage\":\"PAIRING\"}");
-  });
-  provisionServer.on("/finish", HTTP_POST, [] {
-    if (!backendAuthenticated) { provisionServer.send(409, "application/json", "{\"accepted\":false,\"error\":\"First backend heartbeat has not been accepted\"}"); return; }
-    provisionServer.send(200, "application/json", "{\"accepted\":true}");
-    finishPairingRequested = true;
-  });
-  provisionServer.onNotFound([] { provisionServer.send(404, "application/json", "{\"error\":\"not_found\"}"); });
-  pairingRoutesConfigured = true;
+    provisionServer.on("/status", HTTP_GET, [] {
+      JsonDocument status;
+      status["stage"] = backendAuthenticated ? "AUTHENTICATED" : "PAIRING";
+      status["wifiConnected"] = WiFi.status() == WL_CONNECTED;
+      status["wifiState"] = network.wifiStateCode();
+      status["backendAuthenticated"] = backendAuthenticated;
+      String body;
+      serializeJson(status, body);
+      provisionServer.send(200, "application/json", body);
+    });
+    provisionServer.on("/claim", HTTP_POST, [] {
+      JsonDocument request;
+      if (!pairingWindowActive || WiFi.status() != WL_CONNECTED ||
+          deserializeJson(request, provisionServer.arg("plain")) != DeserializationError::Ok ||
+          String(request["deviceId"] | "").length() == 0 || String(request["deviceToken"] | "").length() < 40 ||
+          String(request["deviceToken"] | "").length() > 256) {
+        provisionServer.send(400, "application/json", "{\"accepted\":false,\"error\":\"Invalid pairing request\"}");
+        return;
+      }
+      DeviceConfig next = config;
+      next.deviceId = request["deviceId"].as<String>();
+      next.deviceToken = request["deviceToken"].as<String>();
+      next.mode = 0;
+      if (!saveDeviceConfig(next)) {
+        provisionServer.send(500, "application/json", "{\"accepted\":false,\"error\":\"Pairing storage unavailable\"}");
+        return;
+      }
+      config = next;
+      backendAuthenticated = false;
+      provisionServer.send(202, "application/json", "{\"accepted\":true,\"stage\":\"PAIRING\"}");
+    });
+    provisionServer.on("/finish", HTTP_POST, [] {
+      if (!backendAuthenticated) {
+        provisionServer.send(409, "application/json", "{\"accepted\":false,\"error\":\"First backend heartbeat has not been accepted\"}");
+        return;
+      }
+      provisionServer.send(200, "application/json", "{\"accepted\":true}");
+      finishPairingRequested = true;
+    });
+    provisionServer.onNotFound([] { provisionServer.send(404, "application/json", "{\"error\":\"not_found\"}"); });
+    pairingRoutesConfigured = true;
   }
   provisionServer.begin();
   Serial.println("HyperFlow: local pairing window active on current Wi-Fi; no access point started");
@@ -96,12 +108,15 @@ void handleDiscovery() {
   if (String(request) != "HYPERFLOW_DISCOVER_V1") return;
   JsonDocument response;
   response["protocol"] = "HYPERFLOW_DEVICE_V1";
-  char chipId[7]; snprintf(chipId, sizeof(chipId), "%06X", ESP.getChipId());
+  char chipId[7];
+  snprintf(chipId, sizeof(chipId), "%06X", ESP.getChipId());
   response["chipId"] = chipId;
   response["deviceId"] = config.deviceId;
   response["paired"] = config.deviceId.length() > 0 && config.deviceToken.length() >= 40;
   response["pairingReady"] = pairingWindowActive;
-  String body; serializeJson(response, body);
+  response["wifiState"] = network.wifiStateCode();
+  String body;
+  serializeJson(response, body);
   discoveryUdp.beginPacket(discoveryUdp.remoteIP(), discoveryUdp.remotePort());
   discoveryUdp.write(body.c_str(), body.length());
   discoveryUdp.endPacket();
@@ -110,8 +125,14 @@ void handleDiscovery() {
 void updateProvisioningButton(uint32_t now) {
   if (digitalRead(Pins::ProvisionButton) == LOW) {
     if (provisionButtonSince == 0) provisionButtonSince = now;
-    if (!provisionButtonHandled && now - provisionButtonSince >= 3000) { provisionButtonHandled = true; startPairingWindow(); }
-  } else { provisionButtonSince = 0; provisionButtonHandled = false; }
+    if (!provisionButtonHandled && now - provisionButtonSince >= 3000) {
+      provisionButtonHandled = true;
+      startPairingWindow();
+    }
+  } else {
+    provisionButtonSince = 0;
+    provisionButtonHandled = false;
+  }
 }
 
 bool validProvision(JsonDocument& doc, DeviceConfig& c) {
@@ -122,20 +143,24 @@ bool validProvision(JsonDocument& doc, DeviceConfig& c) {
   c.deviceToken = doc["deviceToken"] | "";
   c.setupSecret = doc["setupSecret"] | "";
   c.pendingSetupSecret = "";
-  c.provisioned = c.wifiSsid.length() > 0 && c.wifiSsid.length() <= 32 && c.deviceId.length() > 0 && c.deviceToken.length() >= 40;
-  if (doc.containsKey("floatPolarityVerified")) c.floatPolarityVerified = doc["floatPolarityVerified"] | false;
-  if (doc.containsKey("relayPolarityVerified")) c.relayPolarityVerified = doc["relayPolarityVerified"] | false;
-  if (doc.containsKey("overflowSafeLevel")) c.overflowSafeHigh = String(doc["overflowSafeLevel"] | "") == "HIGH";
-  if (doc.containsKey("sourceLowSafeLevel")) c.sourceLowSafeHigh = String(doc["sourceLowSafeLevel"] | "") == "HIGH";
-  if (doc.containsKey("relayActiveLevel")) c.relayActiveLow = String(doc["relayActiveLevel"] | "LOW") == "LOW";
-  if (doc.containsKey("emptyDistanceCm")) c.emptyDistanceCm = doc["emptyDistanceCm"] | 0.0f;
-  if (doc.containsKey("fullDistanceCm")) c.fullDistanceCm = doc["fullDistanceCm"] | 0.0f;
-  if (doc.containsKey("tankHeightCm")) c.tankHeightCm = doc["tankHeightCm"] | 0.0f;
-  if (doc.containsKey("capacityLitres")) c.capacityLitres = doc["capacityLitres"] | 0.0f;
-  if (doc.containsKey("capacityLitres")) c.volumeConfigured = c.capacityLitres > 0.0f;
-  if (doc.containsKey("pumpOnPct")) c.pumpOnPct = doc["pumpOnPct"] | 25;
-  if (doc.containsKey("pumpOffPct")) c.pumpOffPct = doc["pumpOffPct"] | 90;
-  if (doc.containsKey("maxRuntimeSeconds")) c.maxRuntimeSeconds = doc["maxRuntimeSeconds"] | 2700UL;
+  const bool wifiOk = HyperFlow::validateWifiCredentials(
+      c.wifiSsid.c_str(), c.wifiSsid.length(), c.wifiPassword.c_str(), c.wifiPassword.length());
+  c.provisioned = wifiOk && c.deviceId.length() > 0 && c.deviceToken.length() >= 40;
+  if (!doc["floatPolarityVerified"].isNull()) c.floatPolarityVerified = doc["floatPolarityVerified"] | false;
+  if (!doc["relayPolarityVerified"].isNull()) c.relayPolarityVerified = doc["relayPolarityVerified"] | false;
+  if (!doc["overflowSafeLevel"].isNull()) c.overflowSafeHigh = String(doc["overflowSafeLevel"] | "") == "HIGH";
+  if (!doc["sourceLowSafeLevel"].isNull()) c.sourceLowSafeHigh = String(doc["sourceLowSafeLevel"] | "") == "HIGH";
+  if (!doc["relayActiveLevel"].isNull()) c.relayActiveLow = String(doc["relayActiveLevel"] | "LOW") == "LOW";
+  if (!doc["emptyDistanceCm"].isNull()) c.emptyDistanceCm = doc["emptyDistanceCm"] | 0.0f;
+  if (!doc["fullDistanceCm"].isNull()) c.fullDistanceCm = doc["fullDistanceCm"] | 0.0f;
+  if (!doc["tankHeightCm"].isNull()) c.tankHeightCm = doc["tankHeightCm"] | 0.0f;
+  if (!doc["capacityLitres"].isNull()) {
+    c.capacityLitres = doc["capacityLitres"] | 0.0f;
+    c.volumeConfigured = c.capacityLitres > 0.0f;
+  }
+  if (!doc["pumpOnPct"].isNull()) c.pumpOnPct = doc["pumpOnPct"] | 25;
+  if (!doc["pumpOffPct"].isNull()) c.pumpOffPct = doc["pumpOffPct"] | 90;
+  if (!doc["maxRuntimeSeconds"].isNull()) c.maxRuntimeSeconds = doc["maxRuntimeSeconds"] | 2700UL;
   c.runtimeFaultLatched = config.runtimeFaultLatched && !(doc["clearRuntimeFault"] | false);
   c.mode = 0;
   const bool calibration = isfinite(c.emptyDistanceCm) && isfinite(c.fullDistanceCm) &&
@@ -145,29 +170,151 @@ bool validProvision(JsonDocument& doc, DeviceConfig& c) {
       c.pumpOffPct <= 99 && c.maxRuntimeSeconds >= 60 && c.maxRuntimeSeconds <= 86400;
 }
 
-void acceptProvisioningLine() {
-  if (!Serial.available()) return;
-  String line = Serial.readStringUntil('\n');
-  if (line.length() > 1800) { Serial.println("Provisioning rejected: payload too large"); return; }
+void writePongLine() {
+  JsonDocument pong;
+  char chipId[7];
+  snprintf(chipId, sizeof(chipId), "%06X", ESP.getChipId());
+  pong["action"] = "pong";
+  pong["protocolVersion"] = 1;
+  pong["firmwareVersion"] = HF_FIRMWARE_VERSION;
+  pong["chipId"] = chipId;
+  pong["provisioned"] = config.provisioned;
+  pong["wifiState"] = config.provisioned ? network.wifiStateCode() : HyperFlow::wifiStateCode(HyperFlow::WifiConnectionState::WifiNotConfigured);
+  String out;
+  serializeJson(pong, out);
+  Serial.println(out);
+  Serial.flush();
+}
+
+void writeWifiStatusLine() {
+  // Read-only diagnostic response; NEVER includes Wi-Fi password, deviceToken, or setupSecret.
+  JsonDocument status;
+  status["action"] = "wifiStatus";
+  status["wifiState"] = config.provisioned ? network.wifiStateCode() : HyperFlow::wifiStateCode(HyperFlow::WifiConnectionState::WifiNotConfigured);
+  status["ssid"] = config.wifiSsid;
+  status["rssi"] = WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0;
+  status["provisioned"] = config.provisioned;
+  status["deviceId"] = config.deviceId;
+  status["backendAuthenticated"] = backendAuthenticated;
+  status["timeSynced"] = network.timeSynced();
+  status["firmwareVersion"] = HF_FIRMWARE_VERSION;
+  String out;
+  serializeJson(status, out);
+  Serial.println(out);
+  Serial.flush();
+}
+
+void handleProvisioningCommand(const char* line) {
+  if (line == nullptr || line[0] == '\0') return;
   JsonDocument doc;
-  if (deserializeJson(doc, line) != DeserializationError::Ok) { Serial.println("Provisioning rejected: invalid JSON"); return; }
-  if (String(doc["action"] | "") == "factorySetup") {
+  if (deserializeJson(doc, line) != DeserializationError::Ok) {
+    Serial.println("Provisioning rejected: invalid JSON");
+    Serial.flush();
+    return;
+  }
+
+  const String action = doc["action"] | "";
+  if (action == "ping") {
+    writePongLine();
+    return;
+  }
+  if (action == "wifiStatus") {
+    writeWifiStatusLine();
+    return;
+  }
+
+  if (action == "updateWifi") {
+    if (!config.provisioned || config.deviceId.length() == 0 || config.deviceToken.length() < 40) {
+      Serial.println("Wi-Fi update rejected: device is not provisioned yet. Run First-Time USB Setup first.");
+      Serial.flush();
+      return;
+    }
+    const String expectedDeviceId = doc["expectedDeviceId"] | "";
+    if (expectedDeviceId.length() > 0 && expectedDeviceId != config.deviceId) {
+      Serial.println("Wi-Fi update rejected: connected ESP8266 does not match the selected controller.");
+      Serial.flush();
+      return;
+    }
+    const String nextSsid = doc["ssid"] | "";
+    const String nextPassword = doc["password"] | "";
+    if (!HyperFlow::validateWifiCredentials(nextSsid.c_str(), nextSsid.length(), nextPassword.c_str(), nextPassword.length())) {
+      Serial.println("Wi-Fi update rejected: invalid 2.4 GHz SSID or WPA2 password (empty or 8-63 chars).");
+      Serial.flush();
+      return;
+    }
+    // Preserve existing deviceId, deviceToken, setupSecret, calibration, and safety interlocks.
+    DeviceConfig next = config;
+    next.wifiSsid = nextSsid;
+    next.wifiPassword = nextPassword;
+    next.mode = 0;
+    if (!saveDeviceConfig(next)) {
+      Serial.println("Wi-Fi update failed: flash storage unavailable");
+      Serial.flush();
+      return;
+    }
+    config = next;
+    Serial.printf("Wi-Fi updated. Device: HyperFlow-%06X. Restarting controller.\n", ESP.getChipId());
+    Serial.flush();
+    delay(250);
+    ESP.restart();
+    return;
+  }
+
+  if (action == "factorySetup") {
     const String setupSecret = doc["setupSecret"] | "";
-    if (setupSecret.length() < 16 || setupSecret.length() > 63) { Serial.println("Provisioning rejected: setup password must be 16-63 characters"); return; }
+    if (setupSecret.length() < 16 || setupSecret.length() > 63) {
+      Serial.println("Provisioning rejected: setup password must be 16-63 characters");
+      Serial.flush();
+      return;
+    }
     DeviceConfig next = config;
     next.setupSecret = setupSecret;
     next.pendingSetupSecret = "";
-    if (!saveDeviceConfig(next)) { Serial.println("Provisioning failed: flash storage unavailable"); return; }
+    if (!saveDeviceConfig(next)) {
+      Serial.println("Provisioning failed: flash storage unavailable");
+      Serial.flush();
+      return;
+    }
     config = next;
     Serial.printf("Setup bootstrap saved. Setup network: HyperFlow-%06X. Restarting controller.\n", ESP.getChipId());
-    delay(100); ESP.restart(); return;
+    Serial.flush();
+    delay(250);
+    ESP.restart();
+    return;
   }
+
   DeviceConfig next = config;
-  if (!validProvision(doc, next)) { Serial.println("Provisioning rejected: fields or calibration invalid"); return; }
-  if (!saveDeviceConfig(next)) { Serial.println("Provisioning failed: flash storage unavailable"); return; }
+  if (!validProvision(doc, next)) {
+    Serial.println("Provisioning rejected: fields or calibration invalid");
+    Serial.flush();
+    return;
+  }
+  if (!saveDeviceConfig(next)) {
+    Serial.println("Provisioning failed: flash storage unavailable");
+    Serial.flush();
+    return;
+  }
   Serial.printf("Provisioning saved. Device: HyperFlow-%06X. Restarting controller.\n", ESP.getChipId());
-  delay(100);
+  Serial.flush();
+  delay(250);
   ESP.restart();
+}
+
+void pollSerialProvisioning() {
+  static char lineBuf[HyperFlow::SerialLineAccumulator::MAX_LINE_BYTES + 1];
+  while (Serial.available() > 0) {
+    const int raw = Serial.read();
+    if (raw < 0) break;
+    size_t lineLen = 0;
+    const HyperFlow::LineFeedResult result =
+        serialAccumulator.feed(static_cast<char>(raw), lineBuf, sizeof(lineBuf), lineLen);
+    if (result == HyperFlow::LineFeedResult::Overflow) {
+      Serial.println("Provisioning rejected: payload too large");
+      Serial.flush();
+    } else if (result == HyperFlow::LineFeedResult::Complete && lineLen > 0) {
+      handleProvisioningCommand(lineBuf);
+    }
+  }
 }
 
 void updateFaults(uint32_t now) {
@@ -184,33 +331,49 @@ void updateFaults(uint32_t now) {
 
 bool safetyOk(uint32_t now) {
   HyperFlow::SafetyInputs input{
-    config.provisioned,
-    config.floatPolarityVerified,
-    floats.overflowNormal(),
-    floats.sourceAvailable(),
-    state.sensor == SensorState::Ok,
-    state.readingAtMs != 0 && now - state.readingAtMs <= HEARTBEAT_STALE_MS,
-    (state.faults & FaultMaxRuntime) != 0,
-    config.relayPolarityVerified
+      config.provisioned,
+      config.floatPolarityVerified,
+      floats.overflowNormal(),
+      floats.sourceAvailable(),
+      state.sensor == SensorState::Ok,
+      state.readingAtMs != 0 && now - state.readingAtMs <= HEARTBEAT_STALE_MS,
+      (state.faults & FaultMaxRuntime) != 0,
+      config.relayPolarityVerified,
   };
   return HyperFlow::mayRunPump(input);
 }
 
 void loopOnce() {
-  acceptProvisioningLine();
+  pollSerialProvisioning();
   const uint32_t now = millis();
   updateProvisioningButton(now);
   handleDiscovery();
   if (pairingWindowActive) {
     provisionServer.handleClient();
-    if (finishPairingRequested) { provisionServer.stop(); pairingWindowActive = false; finishPairingRequested = false; }
-    if (now - pairingWindowStartedAt > 120000UL) { provisionServer.stop(); pairingWindowActive = false; }
+    if (finishPairingRequested) {
+      provisionServer.stop();
+      pairingWindowActive = false;
+      finishPairingRequested = false;
+    }
+    if (now - pairingWindowStartedAt > 120000UL) {
+      provisionServer.stop();
+      pairingWindowActive = false;
+    }
   }
-  if (!config.provisioned) { pump.forceOff(now, state); return; }
+  if (!config.provisioned) {
+    pump.forceOff(now, state);
+    pollSerialProvisioning();
+    yield();
+    return;
+  }
   network.updateWifi(now, config);
+  pollSerialProvisioning();
   sensor.update(now, config, state);
   floats.update(now, config, state);
-  if (emergencyStopSeen) { emergencyStopSeen = false; pump.forceOff(now, state); }
+  if (emergencyStopSeen) {
+    emergencyStopSeen = false;
+    pump.forceOff(now, state);
+  }
   if (state.readingAtMs == 0 || now - state.readingAtMs > HEARTBEAT_STALE_MS) state.sensor = SensorState::Fault;
   updateFaults(now);
   state.safetyReady = safetyOk(now);
@@ -219,23 +382,28 @@ void loopOnce() {
 
   if (static_cast<int32_t>(now - nextTelemetryAt) >= 0) {
     if (network.submitTelemetry(config, state)) backendAuthenticated = true;
+    else if (network.backendAuthRejected()) backendAuthenticated = false;
     nextTelemetryAt = now + TELEMETRY_INTERVAL_MS;
   }
+  pollSerialProvisioning();
   if (static_cast<int32_t>(now - nextCommandPollAt) >= 0 && network.connected() && network.timeSynced()) {
     JsonDocument response;
     if (network.pollCommand(config, response)) processCloudCommand(response, config, state, pump, network, state.safetyReady);
     nextCommandPollAt = now + COMMAND_POLL_INTERVAL_MS;
   }
   digitalWrite(Pins::BlueLed, network.connected() ? LOW : HIGH);
+  pollSerialProvisioning();
   yield();
 }
-}
+}  // namespace
 
 void setup() {
+  // Expand UART RX ring buffer from default 256 bytes to 2048 bytes so full provisioning JSON
+  // payloads (~350-500 bytes) never overflow HardwareSerial before loop() drains them.
+  Serial.setRxBufferSize(2048);
   Serial.begin(115200);
-  Serial.setTimeout(20);
   // Keep the relay GPIO high-impedance until its persisted polarity is known.
-  // The external relay interface must provide a defined OFF pull resistor.
+  // Pump and relay remain strictly OFF during Wi-Fi testing and unverified setups.
   pinMode(Pins::PumpRelay, INPUT);
   pinMode(Pins::BlueLed, OUTPUT);
   pinMode(Pins::ProvisionButton, INPUT_PULLUP);
@@ -243,8 +411,11 @@ void setup() {
   sensor.begin();
   const bool loaded = loadDeviceConfig(config);
   pump.begin(config, state);
-  if (!loaded) { config.provisioned = false; state.faults |= FaultUnprovisioned; Serial.println("HyperFlow 1.0.0: unprovisioned; pump output OFF"); }
-  else {
+  if (!loaded) {
+    config.provisioned = false;
+    state.faults |= FaultUnprovisioned;
+    Serial.println("HyperFlow 1.0.0: unprovisioned (WIFI_NOT_CONFIGURED); pump output OFF");
+  } else {
     floats.begin(config);
     if (config.relayPolarityVerified) {
       attachInterrupt(digitalPinToInterrupt(Pins::OverflowFloat), floatInterrupt, CHANGE);
@@ -254,6 +425,7 @@ void setup() {
     discoveryUdp.begin(45834);
     Serial.println("HyperFlow 1.0.0: provision loaded; pump output OFF until local safety checks pass");
   }
+  Serial.flush();
 }
 
 void loop() { loopOnce(); }

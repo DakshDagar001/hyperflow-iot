@@ -55,9 +55,15 @@ class CloudViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { repository.deviceStatus(deviceId) }
             .onSuccess { onResult(null) }.onFailure { onResult(it.message ?: "Device status could not be refreshed") }
     }
+    suspend fun refreshDeviceStatusAwait(deviceId: String): String = repository.deviceStatus(deviceId)
     fun selectDevice(id: String) { if (devices.value.any { it.id == id && !it.revoked }) _selectedDeviceId.value = id }
     fun registerDevice(name: String, idempotencyKey: String, onResult: (DeviceProvisioning?, String?) -> Unit) = viewModelScope.launch {
         runCatching { repository.registerDevice(name, idempotencyKey) }.onSuccess { _selectedDeviceId.value = it.id; onResult(it, null) }.onFailure { onResult(null, it.message ?: "Device pairing failed") }
+    }
+    suspend fun registerDeviceAwait(name: String, idempotencyKey: String): DeviceProvisioning {
+        val provisioned = repository.registerDevice(name, idempotencyKey)
+        _selectedDeviceId.value = provisioned.id
+        return provisioned
     }
     fun rotateCredential(deviceId: String, onResult: (String?, String?) -> Unit) = viewModelScope.launch {
         runCatching { repository.rotateDeviceCredential(deviceId) }.onSuccess { onResult(it, null) }.onFailure { onResult(null, it.message ?: "Credential rotation failed") }

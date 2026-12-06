@@ -136,6 +136,7 @@ private fun NavHostController.navigateToTab(route: String) {
 fun MainShell(
     onLogout: () -> Unit,
     onPairDevice: () -> Unit = {},
+    onUpdateWifi: () -> Unit = {},
     alertsVm: AlertsViewModel = viewModel(),
     cloudVm: CloudViewModel = viewModel(),
 ) {
@@ -212,6 +213,7 @@ fun MainShell(
                         nav = nav,
                         onLogout = onLogout,
                         onPairDevice = onPairDevice,
+                        onUpdateWifi = onUpdateWifi,
                         animationsEnabled = animationsEnabled,
                         modifier = Modifier.padding(padding),
                     )
@@ -268,6 +270,7 @@ fun MainShell(
                     nav = nav,
                     onLogout = onLogout,
                     onPairDevice = onPairDevice,
+                    onUpdateWifi = onUpdateWifi,
                     animationsEnabled = animationsEnabled,
                     modifier = Modifier.padding(padding),
                 )
@@ -306,6 +309,7 @@ private fun MainNavContent(
     nav: NavHostController,
     onLogout: () -> Unit,
     onPairDevice: () -> Unit,
+    onUpdateWifi: () -> Unit,
     animationsEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -345,7 +349,11 @@ private fun MainNavContent(
                     AlertsScreen(onBack = null)
                 }
                 composable(MainRoute.SETTINGS) {
-                    SettingsScreen(onLogout = onLogout)
+                    SettingsScreen(
+                        onLogout = onLogout,
+                        onPairDevice = onPairDevice,
+                        onUpdateWifi = onUpdateWifi,
+                    )
                 }
             }
         }

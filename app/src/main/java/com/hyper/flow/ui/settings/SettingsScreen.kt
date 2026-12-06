@@ -3,7 +3,6 @@ package com.hyper.flow.ui.settings
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -32,7 +31,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
@@ -43,6 +41,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -73,25 +72,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hyper.flow.cloud.CloudState
 import com.hyper.flow.cloud.CloudViewModel
-import com.hyper.flow.cloud.DeviceProvisioning
 import com.hyper.flow.data.AppPrefs
 import com.hyper.flow.data.SafetyPinViewModel
 import com.hyper.flow.data.ThresholdValidator
 import com.hyper.flow.device.MeasurementUnits
 import com.hyper.flow.device.SimulatedDevice
 import com.hyper.flow.device.TimeFormat
+import com.hyper.flow.device.WifiConnectionState
+import com.hyper.flow.device.resolveDeviceWifiState
 import com.hyper.flow.ui.dashboard.staggerIn
-import com.hyper.flow.ui.device.DeviceSetupScreen
 import com.hyper.flow.ui.security.PinChangeDialog
 import com.hyper.flow.ui.security.PinSetupDialog
 import com.hyper.flow.ui.security.PinVerifyDialog
@@ -131,6 +128,8 @@ private val troubleshootingItems = listOf(
 @Composable
 fun SettingsScreen(
     onLogout: () -> Unit,
+    onPairDevice: () -> Unit = {},
+    onUpdateWifi: () -> Unit = {},
     themeVm: ThemeViewModel = viewModel(),
     vm: SettingsViewModel = viewModel(),
     cloudVm: CloudViewModel = viewModel(),
@@ -154,7 +153,6 @@ fun SettingsScreen(
     val prefs = remember(context) { AppPrefs(context.applicationContext) }
     val scope = rememberCoroutineScope()
     val reducedMotion by prefs.reducedMotion.collectAsState(initial = false)
-    val clipboard = LocalClipboardManager.current
 
     val notificationPermission = remember {
         mutableStateOf(
@@ -177,8 +175,7 @@ fun SettingsScreen(
     var highWarnInput by remember(config) { mutableStateOf(config.highWarnPct.toString()) }
     var alertsSaved by remember { mutableStateOf(false) }
 
-    var provision by remember { mutableStateOf<DeviceProvisioning?>(null) }
-    var showProvisioningFlow by remember { mutableStateOf(false) }
+    var tokenRotatedNotice by remember { mutableStateOf(false) }
     var showAdvancedSecurity by remember { mutableStateOf(false) }
     var expandedTipIndex by remember { mutableIntStateOf(-1) }
     var busy by remember { mutableStateOf(false) }
@@ -219,16 +216,6 @@ fun SettingsScreen(
     val alertsChanged = draftAlertsConfig.lowWarnPct != config.lowWarnPct ||
         draftAlertsConfig.criticalLowPct != config.criticalLowPct ||
         draftAlertsConfig.highWarnPct != config.highWarnPct
-
-    if (showProvisioningFlow) {
-        BackHandler { showProvisioningFlow = false }
-        DeviceSetupScreen(
-            cloudVm = cloudVm,
-            onContinue = { showProvisioningFlow = false },
-            onLogout = onLogout,
-        )
-        return
-    }
 
     Column(
         modifier = Modifier
@@ -323,6 +310,30 @@ fun SettingsScreen(
                 Spacer(Modifier.height(10.dp))
 
                 // Connection diagnostics summary
+                val wifiConnState = resolveDeviceWifiState(
+                    hasPairedDevice = true,
+                    deviceRevoked = selectedDevice.revoked,
+                    lastSeenMs = selectedDevice.lastSeenMs,
+                    nowMs = System.currentTimeMillis(),
+                    cloudState = cloudState,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Wi-Fi Status", color = colors.textMuted, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = wifiConnState.label,
+                        color = when (wifiConnState) {
+                            WifiConnectionState.CONNECTED -> colors.success
+                            WifiConnectionState.AUTH_FAILED -> colors.danger
+                            WifiConnectionState.WIFI_NOT_CONFIGURED -> colors.textMuted
+                            else -> colors.warning
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -406,7 +417,7 @@ fun SettingsScreen(
             Spacer(Modifier.height(12.dp))
             Button(
                 enabled = !demoActive && !busy && cloudState == CloudState.CONNECTED,
-                onClick = { showProvisioningFlow = true },
+                onClick = onPairDevice,
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.primary,
@@ -417,6 +428,20 @@ fun SettingsScreen(
                 Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(if (demoActive) "Exit Demo Mode to Pair ESP8266" else "Pair HyperFlow Device")
+            }
+
+            if (selectedDevice != null && !selectedDevice.revoked) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    enabled = !demoActive && !busy,
+                    onClick = onUpdateWifi,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_update_wifi_button"),
+                ) {
+                    Icon(Icons.Outlined.Wifi, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Change Wi-Fi / Hotspot (USB OTG)")
+                }
             }
 
             error?.let {
@@ -862,7 +887,7 @@ fun SettingsScreen(
                                         busy = true
                                         error = null
                                         cloudVm.rotateCredential(selectedDevice.id) { token, issue ->
-                                            provision = token?.let { DeviceProvisioning(selectedDevice.id, selectedDevice.name, it) }
+                                            tokenRotatedNotice = token != null && issue == null
                                             error = issue
                                             busy = false
                                         }
@@ -887,7 +912,7 @@ fun SettingsScreen(
                             ) { Text("Revoke", color = colors.danger) }
                         }
 
-                        provision?.let { item ->
+                        if (tokenRotatedNotice) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -897,20 +922,10 @@ fun SettingsScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    text = "Replacement token shown once — update your controller now.",
+                                    text = "Device credential rotated securely. Tokens are never displayed in the UI — re-provision this controller over USB OTG to apply a new active credential.",
                                     color = colors.warning,
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                                Text(
-                                    text = item.token,
-                                    color = colors.textPrimary,
                                     style = MaterialTheme.typography.bodySmall,
                                 )
-                                TextButton(onClick = { clipboard.setText(AnnotatedString(item.token)) }) {
-                                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Copy Token")
-                                }
                             }
                         }
                     }
@@ -937,7 +952,7 @@ fun SettingsScreen(
                             error = it
                             busy = false
                             revokeTarget = null
-                            if (it == null) provision = null
+                            if (it == null) tokenRotatedNotice = false
                         }
                     },
                 ) { Text("Revoke", color = colors.danger) }
