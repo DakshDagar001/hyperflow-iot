@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, query, serverTimestamp, setDoc, where } from 'firebase/firestore';
 
 let env: RulesTestEnvironment;
 beforeAll(async () => {
@@ -29,6 +29,13 @@ describe('Firestore ownership and trusted writes', () => {
     const db = env.authenticatedContext('alice').firestore();
     expect((await getDoc(doc(db, 'devices/tank-a'))).exists()).toBe(true);
     expect((await getDoc(doc(db, 'devices/tank-a/readings/r1'))).exists()).toBe(true);
+  });
+  it('allows owner-constrained device queries and rejects queries for another owner', async () => {
+    const ownerDb = env.authenticatedContext('alice').firestore();
+    const owned = await getDocs(query(collection(ownerDb, 'devices'), where('ownerUid', '==', 'alice')));
+    expect(owned.docs.map(d => d.id)).toEqual(['tank-a']);
+    const otherDb = env.authenticatedContext('mallory').firestore();
+    await expect(getDocs(query(collection(otherDb, 'devices'), where('ownerUid', '==', 'alice')))).rejects.toThrow();
   });
   it('denies cross-owner reads and denies unauthenticated reads', async () => {
     await expect(getDoc(doc(env.authenticatedContext('mallory').firestore(), 'devices/tank-a'))).rejects.toThrow();

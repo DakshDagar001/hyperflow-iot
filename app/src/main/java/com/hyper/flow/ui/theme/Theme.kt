@@ -1,6 +1,7 @@
 package com.hyper.flow.ui.theme
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.getValue
@@ -8,6 +9,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontWeight
 import android.app.Application
 import android.content.res.Configuration
 import androidx.lifecycle.AndroidViewModel
@@ -90,5 +94,30 @@ fun HyperFlowTheme(content: @Composable () -> Unit) {
             error = HfColors.Danger,
         )
     }
-    MaterialTheme(colorScheme = colorScheme, content = content)
+    MaterialTheme(colorScheme = colorScheme, typography = HyperFlowTypography, content = content)
+}
+
+private val HyperFlowTypography = Typography().let { base ->
+    val hyperFlowFont = FontFamily(
+        Font(com.hyper.flow.R.font.hyperflow_roboto_regular, FontWeight.Normal),
+        Font(com.hyper.flow.R.font.hyperflow_roboto_medium, FontWeight.Medium),
+        Font(com.hyper.flow.R.font.hyperflow_roboto_bold, FontWeight.Bold),
+    )
+    base.copy(
+        displayLarge = base.displayLarge.copy(fontFamily = hyperFlowFont),
+        displayMedium = base.displayMedium.copy(fontFamily = hyperFlowFont),
+        displaySmall = base.displaySmall.copy(fontFamily = hyperFlowFont),
+        headlineLarge = base.headlineLarge.copy(fontFamily = hyperFlowFont),
+        headlineMedium = base.headlineMedium.copy(fontFamily = hyperFlowFont),
+        headlineSmall = base.headlineSmall.copy(fontFamily = hyperFlowFont),
+        titleLarge = base.titleLarge.copy(fontFamily = hyperFlowFont),
+        titleMedium = base.titleMedium.copy(fontFamily = hyperFlowFont),
+        titleSmall = base.titleSmall.copy(fontFamily = hyperFlowFont),
+        bodyLarge = base.bodyLarge.copy(fontFamily = hyperFlowFont),
+        bodyMedium = base.bodyMedium.copy(fontFamily = hyperFlowFont),
+        bodySmall = base.bodySmall.copy(fontFamily = hyperFlowFont),
+        labelLarge = base.labelLarge.copy(fontFamily = hyperFlowFont),
+        labelMedium = base.labelMedium.copy(fontFamily = hyperFlowFont),
+        labelSmall = base.labelSmall.copy(fontFamily = hyperFlowFont),
+    )
 }

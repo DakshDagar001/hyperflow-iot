@@ -17,7 +17,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
-        buildConfigField("String", "BACKEND_BASE_URL", "\"${providers.gradleProperty("backendBaseUrl").orElse("").get()}\"")
+        buildConfigField("String", "BACKEND_BASE_URL", "\"${providers.gradleProperty("backendBaseUrl").orElse("https://hyperflow-backend-rsox.onrender.com").get()}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

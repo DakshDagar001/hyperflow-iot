@@ -201,7 +201,9 @@ class CloudRepository(context: Context) {
                     firestoreReachable.value = true
                     val d = snapshot?.data
                     val source = d?.get("dataSource")
-                    val trustedVirtual = BuildConfig.DEBUG && d?.get("deviceKind") == "VIRTUAL" && source == "SIMULATED"
+                    // The backend writes SIMULATED only after authenticating a provisioned virtual device;
+                    // status documents intentionally carry the data source, not the root device kind.
+                    val trustedVirtual = BuildConfig.DEBUG && source == "SIMULATED"
                     if (d == null || (source != "HARDWARE" && !trustedVirtual)) trySend(null)
                     else trySend(HardwareStatus(
                         updatedAtMs = (d["updatedAt"] as? com.google.firebase.Timestamp)?.toDate()?.time,

@@ -2,6 +2,7 @@
 #include <ArduinoJson.h>
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
+#include <WiFiUdp.h>
 #include <math.h>
 #include <time.h>
 #include "command_handler.h"
@@ -25,10 +26,12 @@ FloatSwitches floats;
 PumpController pump;
 NetworkManager network;
 ESP8266WebServer provisionServer(80);
-bool provisionApActive = false;
+WiFiUDP discoveryUdp;
+bool pairingWindowActive = false;
+bool pairingRoutesConfigured = false;
 bool backendAuthenticated = false;
-bool finishProvisioningRequested = false;
-uint32_t provisionApStartedAt = 0;
+bool finishPairingRequested = false;
+uint32_t pairingWindowStartedAt = 0;
 uint32_t provisionButtonSince = 0;
 bool provisionButtonHandled = false;
 uint32_t nextTelemetryAt = 0, nextCommandPollAt = 0;
@@ -43,80 +46,71 @@ void IRAM_ATTR floatInterrupt() {
   }
 }
 
-void startProvisioningAp() {
-  if (provisionApActive || config.setupSecret.length() < 16) return;
-  WiFi.mode(config.provisioned ? WIFI_AP_STA : WIFI_AP);
-  char ssid[32]; snprintf(ssid, sizeof(ssid), "HyperFlow-%06X", ESP.getChipId());
-  if (!WiFi.softAP(ssid, config.setupSecret.c_str(), 1, false, 1)) return;
-  provisionApActive = true;
-  provisionApStartedAt = millis();
+void startPairingWindow() {
+  if (pairingWindowActive || !config.provisioned || WiFi.status() != WL_CONNECTED) return;
+  pairingWindowActive = true;
+  pairingWindowStartedAt = millis();
+  if (!pairingRoutesConfigured) {
   provisionServer.on("/status", HTTP_GET, [] {
     JsonDocument status;
-    status["stage"] = backendAuthenticated ? "AUTHENTICATED" : (WiFi.status() == WL_CONNECTED ? "AUTHENTICATING_WITH_BACKEND" : (config.provisioned ? "CONNECTING_HOME_WIFI" : "SETUP_NETWORK_AVAILABLE"));
+    status["stage"] = backendAuthenticated ? "AUTHENTICATED" : "PAIRING";
     status["wifiConnected"] = WiFi.status() == WL_CONNECTED;
     status["backendAuthenticated"] = backendAuthenticated;
-    status["deviceId"] = config.deviceId;
     String body; serializeJson(status, body); provisionServer.send(200, "application/json", body);
   });
-  provisionServer.on("/provision", HTTP_POST, [] {
+  provisionServer.on("/claim", HTTP_POST, [] {
     JsonDocument request;
-    if (deserializeJson(request, provisionServer.arg("plain")) != DeserializationError::Ok ||
-        String(request["setupSecret"] | "").length() < 16 ||
-        (String(request["setupSecret"] | "") != config.setupSecret && String(request["setupSecret"] | "") != config.pendingSetupSecret) ||
+    if (!pairingWindowActive || WiFi.status() != WL_CONNECTED ||
+        deserializeJson(request, provisionServer.arg("plain")) != DeserializationError::Ok ||
         String(request["deviceId"] | "").length() == 0 || String(request["deviceToken"] | "").length() < 40 ||
-        String(request["ssid"] | "").length() == 0 || String(request["ssid"] | "").length() > 32 ||
-        String(request["nextSetupSecret"] | "").length() < 16) {
-      provisionServer.send(400, "application/json", "{\"accepted\":false,\"error\":\"Invalid provisioning request\"}"); return;
+        String(request["deviceToken"] | "").length() > 256) {
+      provisionServer.send(400, "application/json", "{\"accepted\":false,\"error\":\"Invalid pairing request\"}"); return;
     }
     DeviceConfig next = config;
-    next.wifiSsid = request["ssid"].as<String>();
-    next.wifiPassword = request["password"] | "";
     next.deviceId = request["deviceId"].as<String>();
     next.deviceToken = request["deviceToken"].as<String>();
-    next.pendingSetupSecret = request["nextSetupSecret"].as<String>();
-    if (request.containsKey("emptyDistanceCm")) next.emptyDistanceCm = request["emptyDistanceCm"] | 0.0f;
-    if (request.containsKey("fullDistanceCm")) next.fullDistanceCm = request["fullDistanceCm"] | 0.0f;
-    if (request.containsKey("tankHeightCm")) next.tankHeightCm = request["tankHeightCm"] | 0.0f;
-    if (!isfinite(next.emptyDistanceCm) || !isfinite(next.fullDistanceCm) || next.emptyDistanceCm <= next.fullDistanceCm ||
-        next.emptyDistanceCm > 450 || next.fullDistanceCm < 2 || next.emptyDistanceCm - next.fullDistanceCm < 3 ||
-        next.tankHeightCm <= 0 || next.tankHeightCm > 400) {
-      provisionServer.send(400, "application/json", "{\"accepted\":false,\"error\":\"Invalid tank calibration\"}"); return;
-    }
-    next.provisioned = true;
     next.mode = 0;
-    if (!saveDeviceConfig(next)) { provisionServer.send(500, "application/json", "{\"accepted\":false,\"error\":\"Storage unavailable\"}"); return; }
+    if (!saveDeviceConfig(next)) { provisionServer.send(500, "application/json", "{\"accepted\":false,\"error\":\"Pairing storage unavailable\"}"); return; }
     config = next;
-    floats.begin(config);
-    if (config.relayPolarityVerified) {
-      attachInterrupt(digitalPinToInterrupt(Pins::OverflowFloat), floatInterrupt, CHANGE);
-      attachInterrupt(digitalPinToInterrupt(Pins::SourceLowFloat), floatInterrupt, CHANGE);
-    }
-    pump.begin(config, state);
-    pump.forceOff(millis(), state);
     backendAuthenticated = false;
-    network.begin(config, true);
-    provisionServer.send(202, "application/json", "{\"accepted\":true,\"stage\":\"CONNECTING_HOME_WIFI\"}");
+    provisionServer.send(202, "application/json", "{\"accepted\":true,\"stage\":\"PAIRING\"}");
   });
   provisionServer.on("/finish", HTTP_POST, [] {
     if (!backendAuthenticated) { provisionServer.send(409, "application/json", "{\"accepted\":false,\"error\":\"First backend heartbeat has not been accepted\"}"); return; }
-    if (config.pendingSetupSecret.length() >= 16) {
-      DeviceConfig committed = config;
-      committed.setupSecret = committed.pendingSetupSecret;
-      committed.pendingSetupSecret = "";
-      if (!saveDeviceConfig(committed)) { provisionServer.send(500, "application/json", "{\"accepted\":false,\"error\":\"Setup password storage failed\"}"); return; }
-      config = committed;
-    }
     provisionServer.send(200, "application/json", "{\"accepted\":true}");
-    finishProvisioningRequested = true;
+    finishPairingRequested = true;
   });
   provisionServer.onNotFound([] { provisionServer.send(404, "application/json", "{\"error\":\"not_found\"}"); });
+  pairingRoutesConfigured = true;
+  }
   provisionServer.begin();
+  Serial.println("HyperFlow: local pairing window active on current Wi-Fi; no access point started");
+}
+
+void handleDiscovery() {
+  if (!config.provisioned || WiFi.status() != WL_CONNECTED) return;
+  const int packetSize = discoveryUdp.parsePacket();
+  if (packetSize <= 0) return;
+  char request[48] = {};
+  discoveryUdp.read(request, sizeof(request) - 1);
+  if (String(request) != "HYPERFLOW_DISCOVER_V1") return;
+  JsonDocument response;
+  response["protocol"] = "HYPERFLOW_DEVICE_V1";
+  char chipId[7]; snprintf(chipId, sizeof(chipId), "%06X", ESP.getChipId());
+  response["chipId"] = chipId;
+  response["deviceId"] = config.deviceId;
+  response["paired"] = config.deviceId.length() > 0 && config.deviceToken.length() >= 40;
+  response["pairingReady"] = pairingWindowActive;
+  String body; serializeJson(response, body);
+  discoveryUdp.beginPacket(discoveryUdp.remoteIP(), discoveryUdp.remotePort());
+  discoveryUdp.write(body.c_str(), body.length());
+  discoveryUdp.endPacket();
 }
 
 void updateProvisioningButton(uint32_t now) {
   if (digitalRead(Pins::ProvisionButton) == LOW) {
     if (provisionButtonSince == 0) provisionButtonSince = now;
-    if (!provisionButtonHandled && now - provisionButtonSince >= 3000) { provisionButtonHandled = true; startProvisioningAp(); }
+    if (!provisionButtonHandled && now - provisionButtonSince >= 3000) { provisionButtonHandled = true; startPairingWindow(); }
   } else { provisionButtonSince = 0; provisionButtonHandled = false; }
 }
 
@@ -171,7 +165,7 @@ void acceptProvisioningLine() {
   DeviceConfig next = config;
   if (!validProvision(doc, next)) { Serial.println("Provisioning rejected: fields or calibration invalid"); return; }
   if (!saveDeviceConfig(next)) { Serial.println("Provisioning failed: flash storage unavailable"); return; }
-  Serial.printf("Provisioning saved. Setup network: HyperFlow-%06X. Setup password is shown once by the local provisioning utility. Restarting controller.\n", ESP.getChipId());
+  Serial.printf("Provisioning saved. Device: HyperFlow-%06X. Restarting controller.\n", ESP.getChipId());
   delay(100);
   ESP.restart();
 }
@@ -206,10 +200,11 @@ void loopOnce() {
   acceptProvisioningLine();
   const uint32_t now = millis();
   updateProvisioningButton(now);
-  if (provisionApActive) {
+  handleDiscovery();
+  if (pairingWindowActive) {
     provisionServer.handleClient();
-    if (finishProvisioningRequested) { WiFi.softAPdisconnect(true); provisionApActive = false; finishProvisioningRequested = false; WiFi.mode(WIFI_STA); }
-    if (now - provisionApStartedAt > 600000UL) { WiFi.softAPdisconnect(true); provisionApActive = false; WiFi.mode(config.provisioned ? WIFI_STA : WIFI_OFF); }
+    if (finishPairingRequested) { provisionServer.stop(); pairingWindowActive = false; finishPairingRequested = false; }
+    if (now - pairingWindowStartedAt > 120000UL) { provisionServer.stop(); pairingWindowActive = false; }
   }
   if (!config.provisioned) { pump.forceOff(now, state); return; }
   network.updateWifi(now, config);
@@ -256,6 +251,7 @@ void setup() {
       attachInterrupt(digitalPinToInterrupt(Pins::SourceLowFloat), floatInterrupt, CHANGE);
     }
     network.begin(config);
+    discoveryUdp.begin(45834);
     Serial.println("HyperFlow 1.0.0: provision loaded; pump output OFF until local safety checks pass");
   }
 }

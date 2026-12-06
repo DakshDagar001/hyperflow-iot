@@ -23,6 +23,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.NetworkInterface
 import java.net.URL
 import java.security.SecureRandom
 import java.util.Base64
@@ -119,6 +123,83 @@ fun localDeviceRequest(network: Network, path: String, method: String = "GET", b
         val stream = if (status in 200..299) connection.inputStream else connection.errorStream
         val response = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
         check(status in 200..299) { "Device setup request failed (HTTP $status)." }
+        return response
+    } finally { connection.disconnect() }
+}
+
+data class DiscoveredEspDevice(
+    val chipId: String,
+    val ipAddress: String,
+    val deviceId: String,
+    val paired: Boolean,
+    val pairingReady: Boolean,
+)
+
+/** Finds ESP8266 boards on the phone's current LAN without changing Wi-Fi networks. */
+suspend fun discoverEspDevices(timeoutMs: Int = 2_500): List<DiscoveredEspDevice> = withContext(Dispatchers.IO) {
+    val request = "HYPERFLOW_DISCOVER_V1".toByteArray(Charsets.US_ASCII)
+    val devices = linkedMapOf<String, DiscoveredEspDevice>()
+    DatagramSocket().use { socket ->
+        socket.broadcast = true
+        socket.soTimeout = 150
+        val targets = linkedSetOf(InetAddress.getByName("255.255.255.255"))
+        runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val network = interfaces.nextElement()
+                if (!network.isUp || network.isLoopback) continue
+                network.interfaceAddresses.mapNotNullTo(targets) { it.broadcast }
+            }
+        }
+        targets.forEach { address -> runCatching {
+            socket.send(DatagramPacket(request, request.size, address, DISCOVERY_PORT))
+        } }
+        val deadline = System.currentTimeMillis() + timeoutMs
+        val buffer = ByteArray(512)
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                val packet = DatagramPacket(buffer, buffer.size)
+                socket.receive(packet)
+                val json = JSONObject(String(packet.data, packet.offset, packet.length, Charsets.UTF_8))
+                if (json.optString("protocol") != "HYPERFLOW_DEVICE_V1") continue
+                val chipId = json.optString("chipId")
+                if (chipId.isNotBlank()) devices[chipId] = DiscoveredEspDevice(
+                    chipId = chipId,
+                    ipAddress = packet.address.hostAddress.orEmpty(),
+                    deviceId = json.optString("deviceId"),
+                    paired = json.optBoolean("paired"),
+                    pairingReady = json.optBoolean("pairingReady"),
+                )
+            } catch (_: java.net.SocketTimeoutException) {
+                // Keep listening until the scan window ends.
+            } catch (_: Exception) {
+                // Ignore unrelated LAN broadcast responses.
+            }
+        }
+    }
+    devices.values.toList()
+}
+
+private const val DISCOVERY_PORT = 45834
+
+fun localDeviceRequest(ipAddress: String, path: String, method: String = "GET", body: String? = null): String {
+    val address = InetAddress.getByName(ipAddress)
+    require(address.isSiteLocalAddress) { "Pairing is limited to an ESP8266 on the current local network." }
+    val connection = URL("http://$ipAddress$path").openConnection() as HttpURLConnection
+    try {
+        connection.requestMethod = method
+        connection.connectTimeout = 3_000
+        connection.readTimeout = 3_000
+        connection.setRequestProperty("Accept", "application/json")
+        if (body != null) {
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.doOutput = true
+            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        }
+        val status = connection.responseCode
+        val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+        val response = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+        check(status in 200..299) { "ESP8266 setup request failed (HTTP $status)." }
         return response
     } finally { connection.disconnect() }
 }
