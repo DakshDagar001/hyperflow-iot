@@ -84,7 +84,7 @@ object SimulatedDevice {
 
         val overflow = level >= 98f
         if (overflow && !s.overflowFloatTripped) {
-            log("Overflow float triggered — pump cut", "ERR_HIGH_LEVEL", Severity.CRITICAL)
+            log("Tank full — pump automatically stopped", "ERR_HIGH_LEVEL", Severity.WARNING)
         }
         if (overflow) pump = false
 
@@ -139,8 +139,8 @@ object SimulatedDevice {
         val refusal: Pair<String, String>? = when {
             s.mode == PumpMode.AUTO && s.config.automaticEnabled -> "ERR_MODE_AUTO" to "Pump is in Automatic mode. Switch to Manual to start it yourself."
             !safetyAllowsStart(s) && s.sourceTankEmpty -> "ERR_DRY_RUN" to "Source tank is empty (dry-run protection)."
-            !safetyAllowsStart(s) && s.overflowFloatTripped -> "ERR_HIGH_LEVEL" to "Tank is full (overflow float triggered)."
-            !safetyAllowsStart(s) && !s.sensorOk -> "ERR_SENSOR" to "No valid level reading from the sensor."
+            !safetyAllowsStart(s) && s.overflowFloatTripped -> "ERR_HIGH_LEVEL" to "Tank is full. Pump start locked until water level drops."
+            !safetyAllowsStart(s) && !s.sensorOk -> "ERR_SENSOR" to "Ultrasonic sensor reading unavailable."
             else -> null
         }
         if (refusal != null) {
@@ -192,7 +192,7 @@ object SimulatedDevice {
         if (it.levelPct > it.config.lowWarnPct && l <= it.config.lowWarnPct) log("Low water warning", "LOW_WATER", Severity.WARNING)
         if (it.levelPct > it.config.criticalLowPct && l <= it.config.criticalLowPct) log("Critical low water", "CRITICAL_LOW_WATER", Severity.CRITICAL)
         if (it.levelPct < it.config.highWarnPct && l >= it.config.highWarnPct) log("High water warning", "HIGH_WATER", Severity.WARNING)
-        if (over && !it.overflowFloatTripped) log("Overflow float triggered — pump cut", "ERR_HIGH_LEVEL", Severity.CRITICAL)
+        if (over && !it.overflowFloatTripped) log("Tank full — pump automatically stopped", "ERR_HIGH_LEVEL", Severity.WARNING)
         it.copy(levelPct = l, overflowFloatTripped = over, pumpOn = if (over) false else it.pumpOn, events = events)
     }
 }

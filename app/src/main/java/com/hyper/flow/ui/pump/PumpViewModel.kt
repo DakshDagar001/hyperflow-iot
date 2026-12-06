@@ -23,7 +23,9 @@ class PumpViewModel(app: Application) : AndroidViewModel(app) {
     val ui: StateFlow<PumpUiState> = _ui.asStateFlow()
     private var clearJob: Job? = null
 
-    init { SimulatedDevice.start() }
+    init {
+        if (SimulatedDevice.state.value.simulated) SimulatedDevice.start()
+    }
 
     private fun send(label: String, urgent: Boolean = false, block: suspend () -> CommandResult) {
         if (_ui.value.pending != null && !urgent) return
@@ -32,11 +34,14 @@ class PumpViewModel(app: Application) : AndroidViewModel(app) {
             _ui.value = PumpUiState(pending = label)
             val result = block()
             _ui.value = PumpUiState(result = result)
-            clearJob = launch { delay(4000); _ui.value = PumpUiState() }
+            clearJob = launch {
+                delay(3500)
+                _ui.value = PumpUiState()
+            }
         }
     }
 
-    fun setMode(mode: PumpMode) = send("Setting mode…") { SimulatedDevice.setMode(mode) }
+    fun setMode(mode: PumpMode) = send("Updating operating mode…") { SimulatedDevice.setMode(mode) }
     fun startPump() = send("Sending start request…") { SimulatedDevice.requestPump(true) }
-    fun stopPump() = send("Sending stop request…", urgent = true) { SimulatedDevice.requestPump(false) }  // never blocked
+    fun stopPump() = send("Sending stop request…", urgent = true) { SimulatedDevice.requestPump(false) }
 }

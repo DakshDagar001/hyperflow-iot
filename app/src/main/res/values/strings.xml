@@ -1,4 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">HyperFlow</string>
+
+    <!-- Primary navigation tabs -->
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_pump">Pump</string>
+    <string name="nav_tank">Tank</string>
+    <string name="nav_alerts">Alerts</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Common labels -->
+    <string name="action_back">Back</string>
+    <string name="action_switch_theme">Switch appearance theme</string>
+    <string name="demo_mode_label">Demonstration Data</string>
 </resources>

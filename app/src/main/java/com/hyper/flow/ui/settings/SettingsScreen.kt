@@ -3,262 +3,1050 @@ package com.hyper.flow.ui.settings
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.*
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Router
+import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hyper.flow.cloud.CloudState
 import com.hyper.flow.cloud.CloudViewModel
 import com.hyper.flow.cloud.DeviceProvisioning
 import com.hyper.flow.data.AppPrefs
-import com.hyper.flow.device.*
-import com.hyper.flow.ui.dashboard.HfCard
-import com.hyper.flow.ui.theme.HfColors
+import com.hyper.flow.data.SafetyPinViewModel
+import com.hyper.flow.data.ThresholdValidator
+import com.hyper.flow.device.MeasurementUnits
+import com.hyper.flow.device.SimulatedDevice
+import com.hyper.flow.device.TimeFormat
+import com.hyper.flow.ui.dashboard.staggerIn
 import com.hyper.flow.ui.device.DeviceSetupScreen
+import com.hyper.flow.ui.security.PinChangeDialog
+import com.hyper.flow.ui.security.PinSetupDialog
+import com.hyper.flow.ui.security.PinVerifyDialog
+import com.hyper.flow.ui.security.rememberPinGuard
+import com.hyper.flow.ui.theme.HfDemoModeBanner
+import com.hyper.flow.ui.theme.HfStatusBadge
+import com.hyper.flow.ui.theme.HfSurfaceCard
+import com.hyper.flow.ui.theme.HyperFlowSpacing
+import com.hyper.flow.ui.theme.HyperFlowTheme
 import com.hyper.flow.ui.theme.ThemeMode
 import com.hyper.flow.ui.theme.ThemeViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
+private data class TroubleshootItem(val title: String, val steps: String)
+
+private val troubleshootingItems = listOf(
+    TroubleshootItem(
+        title = "Device shows Offline",
+        steps = "Verify the ESP8266 controller has steady power and is within 2.4 GHz Wi-Fi range. Your tank automation continues safely on the device while reconnecting.",
+    ),
+    TroubleshootItem(
+        title = "Ultrasonic Sensor Error",
+        steps = "Check that the ultrasonic sensor lens is clean, dry, and mounted straight above the water surface without obstacles or tank walls blocking its beam.",
+    ),
+    TroubleshootItem(
+        title = "Pump Not Starting or Malfunction",
+        steps = "Confirm the mode is set to Manual for direct starts, verify no active ultrasonic fault is locking the relay, and check physical switch wiring and mains power.",
+    ),
+    TroubleshootItem(
+        title = "Power Interruption Recovery",
+        steps = "After a power outage, HyperFlow automatically reconnects to Wi-Fi, re-reads the ultrasonic tank level, and resumes safe Auto/Manual control without manual reset.",
+    ),
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(onLogout: () -> Unit, themeVm: ThemeViewModel = viewModel(), vm: SettingsViewModel = viewModel(), cloudVm: CloudViewModel = viewModel()) {
+fun SettingsScreen(
+    onLogout: () -> Unit,
+    themeVm: ThemeViewModel = viewModel(),
+    vm: SettingsViewModel = viewModel(),
+    cloudVm: CloudViewModel = viewModel(),
+    pinVm: SafetyPinViewModel = viewModel(),
+) {
+    val colors = HyperFlowTheme.colors
     val theme by themeVm.mode.collectAsState()
     val config by vm.config.collectAsState()
-    val errors by vm.errors.collectAsState()
+    val demoState by SimulatedDevice.state.collectAsState()
+    val demoActive = config.demoMode || demoState.simulated
+    val pinState by pinVm.state.collectAsState()
+    val pinGuard = rememberPinGuard(pinVm)
+
     val cloudState by cloudVm.state.collectAsState()
     val devices by cloudVm.devices.collectAsState()
     val selectedId by cloudVm.selectedDeviceId.collectAsState()
     val status by cloudVm.selectedStatus.collectAsState()
     val accountEmail = cloudVm.accountEmail.orEmpty()
+
     val context = LocalContext.current
+    val prefs = remember(context) { AppPrefs(context.applicationContext) }
     val scope = rememberCoroutineScope()
-    val reducedMotion by AppPrefs(context).reducedMotion.collectAsState(initial = false)
-    val notificationPermission = remember { mutableStateOf(Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) }
-    val permissionRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { notificationPermission.value = it }
+    val reducedMotion by prefs.reducedMotion.collectAsState(initial = false)
     val clipboard = LocalClipboardManager.current
-    var name by remember(config) { mutableStateOf(config.name) }
-    var shape by remember(config) { mutableStateOf(config.shape) }
-    var units by remember(config) { mutableStateOf(config.measurementUnits) }
-    var time by remember(config) { mutableStateOf(config.timeFormat) }
-    var cap by remember(config) { mutableStateOf(config.capacityLitres?.toString().orEmpty()) }
-    var height by remember(config) { mutableStateOf(config.heightCm.toString()) }
-    var width by remember(config) { mutableStateOf(config.widthCm.toString()) }
-    var length by remember(config) { mutableStateOf(config.lengthCm.toString()) }
-    var diameter by remember(config) { mutableStateOf(config.diameterCm.toString()) }
-    var mount by remember(config) { mutableStateOf(config.sensorMountingDistanceCm.toString()) }
-    var emptyCal by remember(config) { mutableStateOf(config.calibrationEmptyCm.toString()) }
-    var fullCal by remember(config) { mutableStateOf(config.calibrationFullCm.toString()) }
-    var pumpOn by remember(config) { mutableStateOf(config.pumpOnPct.toString()) }
-    var pumpOff by remember(config) { mutableStateOf(config.pumpOffPct.toString()) }
-    var low by remember(config) { mutableStateOf(config.lowWarnPct.toString()) }
-    var critical by remember(config) { mutableStateOf(config.criticalLowPct.toString()) }
-    var high by remember(config) { mutableStateOf(config.highWarnPct.toString()) }
-    var runtime by remember(config) { mutableStateOf((config.maxRuntimeSec / 60).toString()) }
-    var automatic by remember(config) { mutableStateOf(config.automaticEnabled) }
-    var deviceName by remember(selectedId, devices) { mutableStateOf(devices.firstOrNull { it.id == selectedId }?.name.orEmpty()) }
+
+    val notificationPermission = remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < 33 ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    val permissionRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notificationPermission.value = it
+    }
+
+    val selectedDevice = remember(devices, selectedId) { devices.firstOrNull { it.id == selectedId } }
+    var deviceName by remember { mutableStateOf("") }
+    LaunchedEffect(selectedDevice?.id, selectedDevice?.name) {
+        deviceName = selectedDevice?.name.orEmpty()
+    }
+
+    var lowWarnInput by remember(config) { mutableStateOf(config.lowWarnPct.toString()) }
+    var criticalLowInput by remember(config) { mutableStateOf(config.criticalLowPct.toString()) }
+    var highWarnInput by remember(config) { mutableStateOf(config.highWarnPct.toString()) }
+    var alertsSaved by remember { mutableStateOf(false) }
+
     var provision by remember { mutableStateOf<DeviceProvisioning?>(null) }
     var showProvisioningFlow by remember { mutableStateOf(false) }
+    var showAdvancedSecurity by remember { mutableStateOf(false) }
+    var expandedTipIndex by remember { mutableIntStateOf(-1) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var revokeTarget by remember { mutableStateOf<String?>(null) }
-    val distanceUnit = if (units == MeasurementUnits.METRIC) "cm" else "in"
-    val capacityUnit = if (units == MeasurementUnits.METRIC) "L" else "gal"
-    val distanceFactor = if (units == MeasurementUnits.METRIC) 1f else 2.54f
-    val capacityFactor = if (units == MeasurementUnits.METRIC) 1f else 3.78541f
-    fun convertDisplay(value: String, oldFactor: Float, newFactor: Float) = value.toFloatOrNull()?.let { (it * oldFactor / newFactor).toString() } ?: value
-    fun changeUnits(next: MeasurementUnits) {
-        if (next == units) return
-        val oldD = if (units == MeasurementUnits.METRIC) 1f else 2.54f
-        val newD = if (next == MeasurementUnits.METRIC) 1f else 2.54f
-        val oldC = if (units == MeasurementUnits.METRIC) 1f else 3.78541f
-        val newC = if (next == MeasurementUnits.METRIC) 1f else 3.78541f
-        height = convertDisplay(height, oldD, newD); width = convertDisplay(width, oldD, newD)
-        length = convertDisplay(length, oldD, newD); diameter = convertDisplay(diameter, oldD, newD)
-        mount = convertDisplay(mount, oldD, newD); emptyCal = convertDisplay(emptyCal, oldD, newD)
-        fullCal = convertDisplay(fullCal, oldD, newD); cap = convertDisplay(cap, oldC, newC)
-        units = next; vm.changed()
-    }
 
-    fun makeConfig() = TankConfig(
-        name = name.trim(), shape = shape, capacityLitres = cap.toFloatOrNull()?.times(capacityFactor),
-        heightCm = (height.toFloatOrNull() ?: 0f) * distanceFactor, widthCm = (width.toFloatOrNull() ?: 0f) * distanceFactor,
-        lengthCm = (length.toFloatOrNull() ?: 0f) * distanceFactor, diameterCm = (diameter.toFloatOrNull() ?: 0f) * distanceFactor,
-        sensorMountingDistanceCm = (mount.toFloatOrNull() ?: -1f) * distanceFactor,
-        calibrationEmptyCm = (emptyCal.toFloatOrNull() ?: -1f) * distanceFactor,
-        calibrationFullCm = (fullCal.toFloatOrNull() ?: -1f) * distanceFactor,
-        pumpOnPct = pumpOn.toIntOrNull() ?: 0, pumpOffPct = pumpOff.toIntOrNull() ?: 0,
-        lowWarnPct = low.toIntOrNull() ?: 0, criticalLowPct = critical.toIntOrNull() ?: 0, highWarnPct = high.toIntOrNull() ?: 0,
-        automaticEnabled = automatic, maxRuntimeSec = (runtime.toIntOrNull() ?: 0) * 60,
-        measurementUnits = units, timeFormat = time, demoMode = config.demoMode
-    )
-    fun saveAll() {
-        val value = makeConfig()
-        vm.save(value) { valid ->
-            if (valid && selectedId != null) {
-                cloudVm.updateDeviceConfig(selectedId!!, if (automatic) "AUTO" else "MANUAL", value.pumpOnPct, value.pumpOffPct, value.maxRuntimeSec) { result -> error = result }
-            }
+    // Safety PIN management dialog state
+    var showPinSetup by remember { mutableStateOf(false) }
+    var showPinChange by remember { mutableStateOf(false) }
+    var showPinRemoveVerify by remember { mutableStateOf(false) }
+    var showPinDisableVerify by remember { mutableStateOf(false) }
+    var pinNotice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(pinNotice) {
+        if (pinNotice != null) {
+            delay(3000)
+            pinNotice = null
         }
     }
-    val formSaved = makeConfig() == config
+
+    LaunchedEffect(alertsSaved) {
+        if (alertsSaved) {
+            delay(2500)
+            alertsSaved = false
+        }
+    }
+
+    val draftAlertsConfig = remember(config, lowWarnInput, criticalLowInput, highWarnInput) {
+        config.copy(
+            lowWarnPct = lowWarnInput.toIntOrNull() ?: 0,
+            criticalLowPct = criticalLowInput.toIntOrNull() ?: 0,
+            highWarnPct = highWarnInput.toIntOrNull() ?: 0,
+        )
+    }
+    val alertErrors = remember(draftAlertsConfig) {
+        ThresholdValidator.validate(draftAlertsConfig)["thresholds"]
+    }
+    val alertsChanged = draftAlertsConfig.lowWarnPct != config.lowWarnPct ||
+        draftAlertsConfig.criticalLowPct != config.criticalLowPct ||
+        draftAlertsConfig.highWarnPct != config.highWarnPct
 
     if (showProvisioningFlow) {
-        DeviceSetupScreen(cloudVm, onContinue = { showProvisioningFlow = false }, onLogout = onLogout)
+        BackHandler { showProvisioningFlow = false }
+        DeviceSetupScreen(
+            cloudVm = cloudVm,
+            onContinue = { showProvisioningFlow = false },
+            onLogout = onLogout,
+        )
         return
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Settings", color = HfColors.TextPrimary, style = MaterialTheme.typography.headlineMedium)
-
-        SectionTitle("Account", "Firebase Authentication")
-        HfCard(Modifier.fillMaxWidth()) {
-            Text(accountEmail.ifBlank { "Firebase account" }, color = HfColors.TextPrimary, style = MaterialTheme.typography.titleMedium)
-            Text("${cloudState.label()} · Account session managed by Firebase", color = if (cloudState == CloudState.CONNECTED) HfColors.Success else HfColors.TextMuted)
-            OutlinedButton(onClick = onLogout) { Text("Sign out") }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = HyperFlowSpacing.lg, vertical = HyperFlowSpacing.md),
+        verticalArrangement = Arrangement.spacedBy(HyperFlowSpacing.md),
+    ) {
+        // Header
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "Settings",
+                color = colors.textPrimary,
+                style = MaterialTheme.typography.headlineMedium,
+            )
+            Text(
+                text = "Device connection, alerts, preferences, and support",
+                color = colors.textMuted,
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
 
-        SectionTitle("Device Management", "Pairing, status and device credentials")
-        HfCard(Modifier.fillMaxWidth()) {
-            Text("Registered hardware", color = HfColors.TextPrimary, style = MaterialTheme.typography.titleMedium)
-            if (devices.none { !it.revoked }) Text("No device is paired. Add a real HyperFlow device to enable genuine readings and pump controls.", color = HfColors.TextMuted)
-            devices.forEach { device ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RadioButton(selected = selectedId == device.id, enabled = !device.revoked, onClick = { cloudVm.selectDevice(device.id) })
-                    Column(Modifier.weight(1f)) {
-                        Text(device.name + if (device.revoked) " · revoked" else "", color = HfColors.TextPrimary)
-                        val age = device.lastSeenMs?.let { ((System.currentTimeMillis() - it).coerceAtLeast(0) / 1000) }
-                        Text("${device.id} · ${age?.let { "last seen ${it}s ago" } ?: "waiting for first report"}", color = HfColors.TextMuted, style = MaterialTheme.typography.bodySmall)
+        // 1. Device Status & Connection
+        HfSurfaceCard(modifier = Modifier.fillMaxWidth().staggerIn(0)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Outlined.Router, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+                    Text("Device & Connection", color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
+                }
+                HfStatusBadge(
+                    text = if (demoActive) "Demo Isolated" else cloudState.friendlyLabel(),
+                    color = when {
+                        demoActive -> colors.warning
+                        cloudState == CloudState.CONNECTED -> colors.success
+                        else -> colors.warning
+                    },
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+
+            if (demoActive) {
+                HfDemoModeBanner(label = "Demo Mode Active · External ESP8266 & cloud commands are isolated")
+                Spacer(Modifier.height(10.dp))
+            }
+
+            val activeDevices = devices.filterNot { it.revoked }
+            if (activeDevices.isEmpty()) {
+                Text(
+                    text = "No HyperFlow controller is paired yet. Pair your ESP8266 device to monitor live tank levels.",
+                    color = colors.textMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                activeDevices.forEach { device ->
+                    val online = device.lastSeenMs?.let { System.currentTimeMillis() - it < 20_000L } == true
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { cloudVm.selectDevice(device.id) }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        RadioButton(
+                            selected = selectedId == device.id,
+                            onClick = { cloudVm.selectDevice(device.id) },
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(device.name, color = colors.textPrimary, style = MaterialTheme.typography.titleSmall)
+                            val ageSec = device.lastSeenMs?.let { ((System.currentTimeMillis() - it).coerceAtLeast(0) / 1000) }
+                            Text(
+                                text = if (online) "Online · updated ${ageSec}s ago" else ageSec?.let { "Offline · last seen ${it}s ago" } ?: "Waiting for first report",
+                                color = if (online) colors.success else colors.textMuted,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                     }
-                    TextButton(enabled = !busy && !device.revoked, onClick = {
-                        busy = true; error = null
-                        cloudVm.rotateCredential(device.id) { token, issue -> provision = token?.let { DeviceProvisioning(device.id, device.name, it) }; error = issue; busy = false }
-                    }) { Text("Rotate") }
-                    TextButton(enabled = !busy && !device.revoked, onClick = { revokeTarget = device.id }) { Text("Revoke") }
                 }
             }
-            selectedId?.let { id ->
-                val selected = devices.firstOrNull { it.id == id }
-                if (selected != null) {
-                    deviceName = deviceName.ifBlank { selected.name }
-                    Input("Device name", deviceName) { deviceName = it }
-                    OutlinedButton(enabled = !busy && deviceName.isNotBlank(), onClick = {
-                        busy = true; error = null; cloudVm.renameDevice(id, deviceName.trim()) { error = it; busy = false }
-                    }) { Text("Save device name") }
-                    Text("${if (selected.lastSeenMs?.let { System.currentTimeMillis() - it < 20_000 } == true) "Connected" else "Offline"} · firmware ${status?.firmwareVersion ?: "unknown"} · sensor ${status?.ultrasonicStatus ?: "waiting"}", color = HfColors.TextMuted)
-                    status?.faultCodes?.takeIf { it.isNotEmpty() }?.let { Text("Faults: ${it.joinToString()}", color = HfColors.Danger) }
-                    OutlinedButton(enabled = !busy, onClick = { cloudVm.refreshDeviceStatus(id) { error = it } }) { Text("Refresh status") }
+
+            if (selectedDevice != null && !selectedDevice.revoked) {
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider(color = colors.border)
+                Spacer(Modifier.height(10.dp))
+
+                // Connection diagnostics summary
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Wi-Fi Signal", color = colors.textMuted, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = status?.wifiRssi?.let { "${signalQuality(it)} ($it dBm)" } ?: "—",
+                        color = colors.textPrimary,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Firmware", color = colors.textMuted, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = status?.firmwareVersion ?: "Unknown",
+                        color = colors.textPrimary,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Power Recovery", color = colors.textMuted, style = MaterialTheme.typography.bodySmall)
+                    Text("Auto-resume enabled", color = colors.success, style = MaterialTheme.typography.bodySmall)
+                }
+
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = deviceName,
+                    onValueChange = { deviceName = it },
+                    label = { Text("Controller Name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.primary,
+                        unfocusedBorderColor = colors.border,
+                        focusedTextColor = colors.textPrimary,
+                        unfocusedTextColor = colors.textPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("settings_device_name_input"),
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = !demoActive && !busy && deviceName.isNotBlank() && deviceName.trim() != selectedDevice.name,
+                        onClick = {
+                            if (demoActive) return@OutlinedButton
+                            busy = true
+                            error = null
+                            cloudVm.renameDevice(selectedDevice.id, deviceName.trim()) {
+                                error = it
+                                busy = false
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Save Name")
+                    }
+                    OutlinedButton(
+                        enabled = !demoActive && !busy,
+                        onClick = {
+                            if (!demoActive) cloudVm.refreshDeviceStatus(selectedDevice.id) { error = it }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Refresh")
+                    }
                 }
             }
-            provision?.let { item ->
-                Text("Replacement credential · update the device now; the prior token is invalid", color = HfColors.Warning)
-                Text("Device ID: ${item.id}", color = HfColors.TextPrimary)
-                OutlinedButton(onClick = { clipboard.setText(AnnotatedString(item.id)) }) { Text("Copy device ID") }
-                Text("Device token: ${item.token}", color = HfColors.TextPrimary)
-                OutlinedButton(onClick = { clipboard.setText(AnnotatedString(item.token)) }) { Text("Copy replacement token") }
+
+            Spacer(Modifier.height(12.dp))
+            Button(
+                enabled = !demoActive && !busy && cloudState == CloudState.CONNECTED,
+                onClick = { showProvisioningFlow = true },
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.primary,
+                    contentColor = colors.onPrimary,
+                ),
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_pair_device_button"),
+            ) {
+                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (demoActive) "Exit Demo Mode to Pair ESP8266" else "Pair HyperFlow Device")
             }
-            error?.let { Text(it, color = HfColors.Danger) }
-        }
-        HfCard(Modifier.fillMaxWidth()) {
-            Text("Add / Pair Real Device", color = HfColors.TextPrimary, style = MaterialTheme.typography.titleMedium)
-            Text("Choose Wireless Setup or USB Serial Setup. Both paths verify a fresh backend heartbeat before reporting the device online.", color = HfColors.TextMuted, style = MaterialTheme.typography.bodySmall)
-            Button(enabled = !busy && cloudState == CloudState.CONNECTED, onClick = { showProvisioningFlow = true }) { Text("Open device setup") }
-        }
 
-        SectionTitle("Tank Configuration", "Geometry and measured sensor calibration")
-        HfCard(Modifier.fillMaxWidth()) {
-            Input("Tank name", name) { name = it }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { TankShape.entries.forEach { choice -> FilterChip(shape == choice, { shape = choice }, label = { Text(if (choice == TankShape.RECTANGULAR) "Rectangular" else "Cylindrical") }) } }
-            Input("Height ($distanceUnit)", height) { height = it }
-            if (shape == TankShape.RECTANGULAR) { Input("Width ($distanceUnit)", width) { width = it }; Input("Length ($distanceUnit)", length) { length = it } }
-            else Input("Diameter ($distanceUnit)", diameter) { diameter = it }
-            Input("Capacity ($capacityUnit; blank if unset)", cap) { cap = it }
-            Input("Sensor mounting distance ($distanceUnit)", mount) { mount = it }
-            Text("Calibration uses measured empty and full sensor distances.", color = HfColors.TextMuted, style = MaterialTheme.typography.bodySmall)
-            Input("Empty reading ($distanceUnit)", emptyCal) { emptyCal = it }
-            Input("Full reading ($distanceUnit)", fullCal) { fullCal = it }
-        }
-
-        SectionTitle("Pump & Automation", "Device-side safety limits remain authoritative")
-        HfCard(Modifier.fillMaxWidth()) {
-            Input("Pump ON threshold (%)", pumpOn) { pumpOn = it }; Input("Pump OFF threshold (%)", pumpOff) { pumpOff = it }
-            Input("Maximum pump runtime (minutes)", runtime) { runtime = it }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column { Text("Automatic mode enabled", color = HfColors.TextPrimary); Text("When off, the selected device uses manual mode.", color = HfColors.TextMuted, style = MaterialTheme.typography.bodySmall) }
-                Switch(automatic, { automatic = it })
-            }
-            errors.values.forEach { Text(it, color = HfColors.Danger, style = MaterialTheme.typography.bodySmall) }
-            Text("Changes are saved locally and pump thresholds are synchronized to the selected device.", color = HfColors.TextMuted, style = MaterialTheme.typography.bodySmall)
-        }
-
-        SectionTitle("Alerts & Notifications", "Warning thresholds and Android notifications")
-        HfCard(Modifier.fillMaxWidth()) {
-            Input("Low-water warning (%)", low) { low = it }; Input("Critical low-water warning (%)", critical) { critical = it }; Input("High-water warning (%)", high) { high = it }
-            if (Build.VERSION.SDK_INT >= 33 && !notificationPermission.value) OutlinedButton(onClick = { permissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Enable safety notifications") }
-            else Text("Safety notifications ${if (notificationPermission.value) "enabled" else "unavailable"}", color = HfColors.TextMuted)
-        }
-
-        SectionTitle("Appearance & Accessibility", "Theme and motion preferences")
-        HfCard(Modifier.fillMaxWidth()) {
-            Text("Theme", color = HfColors.TextPrimary)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { ThemeMode.entries.forEach { choice -> FilterChip(theme == choice, { themeVm.set(choice) }, label = { Text(choice.name.lowercase().replaceFirstChar(Char::uppercase)) }) } }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column { Text("Reduced animations", color = HfColors.TextPrimary); Text("Reduce decorative movement and transitions.", color = HfColors.TextMuted, style = MaterialTheme.typography.bodySmall) }
-                Switch(reducedMotion, { value -> scope.launch { AppPrefs(context).setReducedMotion(value) } })
+            error?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, color = colors.danger, style = MaterialTheme.typography.bodySmall)
             }
         }
 
-        SectionTitle("Regional Preferences", "Units and clock format")
-        HfCard(Modifier.fillMaxWidth()) {
-            Text("Measurement units", color = HfColors.TextPrimary)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { MeasurementUnits.entries.forEach { choice -> FilterChip(units == choice, { changeUnits(choice) }, label = { Text(if (choice == MeasurementUnits.METRIC) "Metric" else "Imperial") }) } }
-            Text("Time format", color = HfColors.TextPrimary)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { TimeFormat.entries.forEach { choice -> FilterChip(time == choice, { time = choice }, label = { Text(if (choice == TimeFormat.TWELVE_HOUR) "12 hour" else "24 hour") }) } }
+        // 1b. Safety PIN Protection Card
+        HfSurfaceCard(modifier = Modifier.fillMaxWidth().staggerIn(1).testTag("settings_safety_pin_card")) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Outlined.Lock, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+                    Text("Safety PIN Protection", color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
+                }
+                HfStatusBadge(
+                    text = when {
+                        !pinState.enabled -> "Disabled"
+                        pinState.hasPin -> "Protected"
+                        else -> "Setup needed"
+                    },
+                    color = when {
+                        !pinState.enabled -> colors.textMuted
+                        pinState.hasPin -> colors.success
+                        else -> colors.warning
+                    },
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Require 4-digit PIN", color = colors.textPrimary, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "Protects pump ON, mode switches, thresholds, and credentials in both Live and Demo modes",
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Switch(
+                    checked = pinState.enabled,
+                    onCheckedChange = { wantEnabled ->
+                        if (wantEnabled) {
+                            pinVm.setEnabled(true)
+                            if (!pinState.hasPin) showPinSetup = true
+                        } else {
+                            if (pinState.hasPin) {
+                                showPinDisableVerify = true
+                            } else {
+                                pinVm.setEnabled(false)
+                            }
+                        }
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = colors.primary,
+                        checkedThumbColor = colors.onPrimary,
+                    ),
+                    modifier = Modifier.testTag("settings_pin_enabled_switch"),
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+            if (!pinState.hasPin) {
+                Button(
+                    onClick = { showPinSetup = true },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_pin_setup_button"),
+                ) {
+                    Text("Set 4-Digit Safety PIN")
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { showPinChange = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).testTag("settings_pin_change_button"),
+                    ) {
+                        Text("Change PIN")
+                    }
+                    OutlinedButton(
+                        onClick = { showPinRemoveVerify = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).testTag("settings_pin_remove_button"),
+                    ) {
+                        Text("Remove PIN", color = colors.danger)
+                    }
+                }
+            }
+
+            pinNotice?.let { msg ->
+                Spacer(Modifier.height(8.dp))
+                Text(msg, color = colors.success, style = MaterialTheme.typography.bodySmall)
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Emergency Pump OFF is never blocked by PIN.",
+                color = colors.textMuted,
+                style = MaterialTheme.typography.labelSmall,
+            )
         }
 
+        // 2. Alert Thresholds & Notifications
+        HfSurfaceCard(modifier = Modifier.fillMaxWidth().staggerIn(1)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Outlined.NotificationsActive, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+                Text("Notifications & Warning Levels", color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
+            }
+            Spacer(Modifier.height(10.dp))
+
+            if (Build.VERSION.SDK_INT >= 33 && !notificationPermission.value) {
+                OutlinedButton(
+                    onClick = { permissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Enable Android Alert Notifications")
+                }
+                Spacer(Modifier.height(10.dp))
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.success.copy(alpha = 0.10f))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = colors.success, modifier = Modifier.size(16.dp))
+                    Text("System notifications enabled", color = colors.success, style = MaterialTheme.typography.bodySmall)
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactPercentField(
+                    label = "Critical (%)",
+                    value = criticalLowInput,
+                    onValueChange = { criticalLowInput = it.filter(Char::isDigit).take(3) },
+                    modifier = Modifier.weight(1f),
+                )
+                CompactPercentField(
+                    label = "Low (%)",
+                    value = lowWarnInput,
+                    onValueChange = { lowWarnInput = it.filter(Char::isDigit).take(3) },
+                    modifier = Modifier.weight(1f),
+                )
+                CompactPercentField(
+                    label = "Full (%)",
+                    value = highWarnInput,
+                    onValueChange = { highWarnInput = it.filter(Char::isDigit).take(3) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            if (alertErrors != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(alertErrors, color = colors.danger, style = MaterialTheme.typography.bodySmall)
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Button(
+                    onClick = {
+                        vm.save(draftAlertsConfig) { ok -> if (ok) alertsSaved = true }
+                    },
+                    enabled = alertsChanged && alertErrors == null,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
+                    ),
+                ) {
+                    Text("Save Alert Levels")
+                }
+                if (alertsSaved) {
+                    Text("Saved", color = colors.success, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+
+        // 3. Appearance & Motion
+        HfSurfaceCard(modifier = Modifier.fillMaxWidth().staggerIn(2)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Outlined.Palette, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+                Text("Appearance & Motion", color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
+            }
+            Spacer(Modifier.height(12.dp))
+
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                ThemeMode.entries.forEachIndexed { index, mode ->
+                    SegmentedButton(
+                        selected = theme == mode,
+                        onClick = { themeVm.set(mode) },
+                        shape = SegmentedButtonDefaults.itemShape(index = index, count = ThemeMode.entries.size),
+                        colors = SegmentedButtonDefaults.colors(
+                            activeContainerColor = colors.primaryContainer,
+                            activeContentColor = colors.primary,
+                            inactiveContainerColor = colors.surfaceElevated.copy(alpha = 0.35f),
+                            inactiveContentColor = colors.textMuted,
+                            activeBorderColor = colors.primary,
+                            inactiveBorderColor = colors.border,
+                        ),
+                        modifier = Modifier.testTag("settings_theme_${mode.name.lowercase()}"),
+                    ) {
+                        Text(mode.name.lowercase().replaceFirstChar(Char::uppercase))
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Reduced animations", color = colors.textPrimary, style = MaterialTheme.typography.titleSmall)
+                    Text("Minimize wave motion and screen transitions", color = colors.textMuted, style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(
+                    checked = reducedMotion,
+                    onCheckedChange = { value -> scope.launch { prefs.setReducedMotion(value) } },
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = colors.primary,
+                        checkedThumbColor = colors.onPrimary,
+                    ),
+                    modifier = Modifier.testTag("settings_reduced_motion_switch"),
+                )
+            }
+        }
+
+        // 4. Units & Time Format
+        HfSurfaceCard(modifier = Modifier.fillMaxWidth().staggerIn(3)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Outlined.Tune, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+                Text("Units & Display", color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
+            }
+            Spacer(Modifier.height(12.dp))
+
+            Text("Measurement units", color = colors.textMuted, style = MaterialTheme.typography.labelMedium)
+            Spacer(Modifier.height(6.dp))
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                MeasurementUnits.entries.forEachIndexed { index, unit ->
+                    SegmentedButton(
+                        selected = config.measurementUnits == unit,
+                        onClick = { vm.save(config.copy(measurementUnits = unit)) },
+                        shape = SegmentedButtonDefaults.itemShape(index = index, count = MeasurementUnits.entries.size),
+                        colors = SegmentedButtonDefaults.colors(
+                            activeContainerColor = colors.primaryContainer,
+                            activeContentColor = colors.primary,
+                            inactiveContainerColor = colors.surfaceElevated.copy(alpha = 0.35f),
+                            inactiveContentColor = colors.textMuted,
+                            activeBorderColor = colors.primary,
+                            inactiveBorderColor = colors.border,
+                        ),
+                    ) {
+                        Text(if (unit == MeasurementUnits.METRIC) "Metric (cm · L)" else "Imperial (in · gal)")
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Text("Time format", color = colors.textMuted, style = MaterialTheme.typography.labelMedium)
+            Spacer(Modifier.height(6.dp))
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                TimeFormat.entries.forEachIndexed { index, fmt ->
+                    SegmentedButton(
+                        selected = config.timeFormat == fmt,
+                        onClick = { vm.save(config.copy(timeFormat = fmt)) },
+                        shape = SegmentedButtonDefaults.itemShape(index = index, count = TimeFormat.entries.size),
+                        colors = SegmentedButtonDefaults.colors(
+                            activeContainerColor = colors.primaryContainer,
+                            activeContentColor = colors.primary,
+                            inactiveContainerColor = colors.surfaceElevated.copy(alpha = 0.35f),
+                            inactiveContentColor = colors.textMuted,
+                            activeBorderColor = colors.primary,
+                            inactiveBorderColor = colors.border,
+                        ),
+                    ) {
+                        Text(if (fmt == TimeFormat.TWELVE_HOUR) "12-hour" else "24-hour")
+                    }
+                }
+            }
+        }
+
+        // 5. Troubleshooting Guide
+        HfSurfaceCard(
+            modifier = Modifier.fillMaxWidth().staggerIn(4),
+            contentPadding = PaddingValues(HyperFlowSpacing.lg),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.AutoMirrored.Outlined.HelpOutline, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+                Text("Troubleshooting", color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
+            }
+            Spacer(Modifier.height(8.dp))
+            troubleshootingItems.forEachIndexed { index, tip ->
+                val expanded = expandedTipIndex == index
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expandedTipIndex = if (expanded) -1 else index }
+                        .padding(vertical = 10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = tip.title,
+                            color = colors.textPrimary,
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            contentDescription = if (expanded) "Collapse" else "Expand",
+                            tint = colors.textMuted,
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = expanded,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                        Text(
+                            text = tip.steps,
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
+                if (index < troubleshootingItems.lastIndex) {
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.6f))
+                }
+            }
+        }
+
+        // 6. Account & Advanced Device Security
+        HfSurfaceCard(modifier = Modifier.fillMaxWidth().staggerIn(5)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(Icons.Outlined.AccountCircle, contentDescription = null, tint = colors.primary, modifier = Modifier.size(24.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = accountEmail.ifBlank { if (demoActive) "Demo Session" else "HyperFlow Account" },
+                        color = colors.textPrimary,
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        text = if (accountEmail.isBlank()) "Local demo — not signed into cloud" else "Authenticated session",
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                OutlinedButton(
+                    onClick = onLogout,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.testTag("settings_signout_button"),
+                ) {
+                    Text(if (accountEmail.isBlank()) "Sign in" else "Sign out")
+                }
+            }
+
+            if (selectedDevice != null && !selectedDevice.revoked) {
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = colors.border)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showAdvancedSecurity = !showAdvancedSecurity }
+                        .padding(top = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Outlined.Security, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(18.dp))
+                        Text("Device Credential Security", color = colors.textMuted, style = MaterialTheme.typography.labelLarge)
+                    }
+                    Icon(
+                        imageVector = if (showAdvancedSecurity) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                    )
+                }
+
+                AnimatedVisibility(visible = showAdvancedSecurity) {
+                    Column(
+                        modifier = Modifier.padding(top = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Device ID: ${selectedDevice.id}",
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                enabled = !demoActive && !busy,
+                                onClick = {
+                                    if (demoActive) return@OutlinedButton
+                                    pinGuard.requirePin(
+                                        title = "Confirm Token Rotation",
+                                        reason = "Generate a new credential token for ${selectedDevice.name}.",
+                                    ) {
+                                        busy = true
+                                        error = null
+                                        cloudVm.rotateCredential(selectedDevice.id) { token, issue ->
+                                            provision = token?.let { DeviceProvisioning(selectedDevice.id, selectedDevice.name, it) }
+                                            error = issue
+                                            busy = false
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Rotate Token") }
+                            OutlinedButton(
+                                enabled = !demoActive && !busy,
+                                onClick = {
+                                    if (demoActive) return@OutlinedButton
+                                    pinGuard.requirePin(
+                                        title = "Confirm Device Revoke",
+                                        reason = "Verify your Safety PIN before revoking ${selectedDevice.name}.",
+                                    ) {
+                                        revokeTarget = selectedDevice.id
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Revoke", color = colors.danger) }
+                        }
+
+                        provision?.let { item ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(colors.warning.copy(alpha = 0.12f))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "Replacement token shown once — update your controller now.",
+                                    color = colors.warning,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                                Text(
+                                    text = item.token,
+                                    color = colors.textPrimary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                TextButton(onClick = { clipboard.setText(AnnotatedString(item.token)) }) {
+                                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Copy Token")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 7. Debug Demonstration Preview Settings (compiled only in debug builds)
         DeveloperDemoSettings(config, vm)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(onClick = ::saveAll) { Text("Save settings") }
-            OutlinedButton(onClick = { vm.reset() }) { Text("Reset settings") }
-            Text(if (formSaved) "Saved" else "Unsaved changes", color = if (formSaved) HfColors.Success else HfColors.Warning, modifier = Modifier.align(Alignment.CenterVertically))
-        }
-        Text("Tank dimensions and regional display preferences are stored locally. Pump safety configuration is sent to your selected device through the authenticated backend.", color = HfColors.TextMuted, style = MaterialTheme.typography.bodySmall)
+
+        Spacer(Modifier.height(8.dp))
     }
+
     revokeTarget?.let { id ->
-        AlertDialog(onDismissRequest = { revokeTarget = null }, title = { Text("Revoke device?") }, text = { Text("This immediately disables this device credential and prevents future telemetry and commands.") },
-            confirmButton = { TextButton(onClick = { busy = true; cloudVm.revokeDevice(id) { error = it; busy = false; revokeTarget = null; if (it == null) provision = null } }) { Text("Revoke") } },
-            dismissButton = { TextButton(onClick = { revokeTarget = null }) { Text("Cancel") } })
+        AlertDialog(
+            onDismissRequest = { revokeTarget = null },
+            title = { Text("Revoke device access?") },
+            text = { Text("This immediately disables this controller's credentials and stops future telemetry and commands.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        busy = true
+                        cloudVm.revokeDevice(id) {
+                            error = it
+                            busy = false
+                            revokeTarget = null
+                            if (it == null) provision = null
+                        }
+                    },
+                ) { Text("Revoke", color = colors.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { revokeTarget = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showPinSetup) {
+        PinSetupDialog(
+            onDismiss = { showPinSetup = false },
+            onPinCreated = { pin ->
+                pinVm.setupPin(pin) { ok ->
+                    showPinSetup = false
+                    if (ok) pinNotice = "4-digit Safety PIN enabled."
+                }
+            },
+        )
+    }
+
+    if (showPinChange) {
+        PinChangeDialog(
+            onDismiss = { showPinChange = false },
+            onVerifyCurrent = { pin, onResult -> pinVm.verifyPin(pin, onResult) },
+            onChangeConfirmed = { current, next, onResult ->
+                pinVm.changePin(current, next) { ok ->
+                    if (ok) pinNotice = "Safety PIN updated."
+                    onResult(ok)
+                }
+            },
+        )
+    }
+
+    if (showPinRemoveVerify) {
+        PinVerifyDialog(
+            title = "Remove Safety PIN",
+            subtitle = "Enter your current 4-digit PIN to remove it.",
+            onDismiss = { showPinRemoveVerify = false },
+            onVerify = { pin, onResult ->
+                pinVm.removePin(pin) { ok ->
+                    onResult(ok)
+                    if (ok) {
+                        showPinRemoveVerify = false
+                        pinNotice = "Safety PIN removed."
+                    }
+                }
+            },
+        )
+    }
+
+    if (showPinDisableVerify) {
+        PinVerifyDialog(
+            title = "Disable Safety PIN Lock",
+            subtitle = "Enter your current 4-digit PIN to disable control protection.",
+            onDismiss = { showPinDisableVerify = false },
+            onVerify = { pin, onResult ->
+                pinVm.verifyPin(pin) { ok ->
+                    onResult(ok)
+                    if (ok) {
+                        pinVm.setEnabled(false)
+                        showPinDisableVerify = false
+                        pinNotice = "Safety PIN protection disabled."
+                    }
+                }
+            },
+        )
     }
 }
 
-@Composable private fun SectionTitle(title: String, subtitle: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(title, color = HfColors.TextPrimary, style = MaterialTheme.typography.titleLarge)
-        Text(subtitle, color = HfColors.TextMuted, style = MaterialTheme.typography.bodySmall)
-    }
+@Composable
+private fun CompactPercentField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = HyperFlowTheme.colors
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label, maxLines = 1) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        shape = RoundedCornerShape(12.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = colors.primary,
+            unfocusedBorderColor = colors.border,
+            focusedTextColor = colors.textPrimary,
+            unfocusedTextColor = colors.textPrimary,
+        ),
+        modifier = modifier,
+    )
 }
 
-@Composable private fun Input(label: String, value: String, onChange: (String) -> Unit = {}) {
-    val type = if (label.contains("name", true)) KeyboardType.Text else KeyboardType.Decimal
-    OutlinedTextField(value, onChange, label = { Text(label) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = type), modifier = Modifier.fillMaxWidth())
+private fun signalQuality(rssi: Long): String = when {
+    rssi >= -60 -> "Strong"
+    rssi >= -72 -> "Good"
+    rssi >= -82 -> "Fair"
+    else -> "Weak"
 }
 
-private fun CloudState.label() = when (this) {
-    CloudState.NOT_CONFIGURED -> "Firebase not configured"
+private fun CloudState.friendlyLabel(): String = when (this) {
+    CloudState.NOT_CONFIGURED -> "Not configured"
     CloudState.SIGNED_OUT -> "Signed out"
     CloudState.CONNECTING -> "Connecting"
     CloudState.CONNECTED -> "Connected"
     CloudState.OFFLINE -> "Offline"
     CloudState.SYNCING -> "Syncing"
-    CloudState.SYNC_FAILED -> "Cloud sync failed"
+    CloudState.SYNC_FAILED -> "Sync unavailable"
 }

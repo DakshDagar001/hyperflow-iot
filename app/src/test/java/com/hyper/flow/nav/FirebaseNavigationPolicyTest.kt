@@ -13,8 +13,8 @@ class FirebaseNavigationPolicyTest {
         assertEquals(Route.Login, initialRoute(true, false, true))
     }
 
-    @Test fun onlyFirebaseSignedInStateAdvancesToDeviceSetup() {
-        assertEquals(Route.DeviceSetup, initialRoute(true, true, true))
+    @Test fun onlyFirebaseSignedInStateAdvancesDirectlyToHome() {
+        assertEquals(Route.Home, initialRoute(true, true, true))
         assertEquals(Route.Login, initialRoute(true, true, false))
     }
 }

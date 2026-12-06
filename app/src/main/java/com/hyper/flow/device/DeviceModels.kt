@@ -124,19 +124,17 @@ data class DeviceState(
 
     val alerts: List<Alert>
         get() = buildList {
-            if (!connected) add(Alert(Severity.WARNING, "ESP8266 offline",
-                "Showing last known values. The device keeps protecting the tank on its own."))
-            if (overflowFloatTripped) add(Alert(Severity.CRITICAL, "Overflow protection active",
-                "Tank is full. Pump forced OFF."))
-            if (sourceTankEmpty) add(Alert(Severity.CRITICAL, "Source tank empty",
-                "Dry-run protection active. Pump forced OFF."))
-            if (!sensorOk) add(Alert(Severity.CRITICAL, "Level sensor error",
-                "No valid reading. Pump forced OFF."))
-            if (sensorOk && band == LevelBand.LOW) add(Alert(Severity.WARNING, "Tank nearly empty",
+            if (!connected) add(Alert(Severity.WARNING, "Controller offline",
+                "Showing last known values. Local tank automation remains active."))
+            if (overflowFloatTripped) add(Alert(Severity.WARNING, "Tank full",
+                "Tank reached full capacity. Pump stopped automatically."))
+            if (!sensorOk) add(Alert(Severity.CRITICAL, "Ultrasonic sensor error",
+                "No valid reading. Pump stopped safely until sensor recovers."))
+            if (sensorOk && band == LevelBand.LOW) add(Alert(Severity.WARNING, "Low water warning",
                 "Water level is at ${levelPct.toInt()}%."))
             if (sensorOk && levelPct <= config.criticalLowPct) add(Alert(Severity.CRITICAL, "Critical low water",
-                "Water level is at ${levelPct.toInt()}%. Refill is urgently needed."))
+                "Water level is at ${levelPct.toInt()}%. Refill recommended."))
             if (sensorOk && band == LevelBand.HIGH && !overflowFloatTripped) add(Alert(Severity.WARNING,
-                "Tank almost full", "Water level is at ${levelPct.toInt()}%."))
+                "Tank nearly full", "Water level is at ${levelPct.toInt()}%."))
         }.sortedByDescending { it.severity }
 }

@@ -1,108 +1,656 @@
 package com.hyper.flow.ui.main
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.NotificationsNone
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.hyper.flow.cloud.CloudState
+import com.hyper.flow.cloud.CloudViewModel
 import com.hyper.flow.device.Severity
 import com.hyper.flow.device.SimulatedDevice
-import com.hyper.flow.cloud.CloudViewModel
-import com.hyper.flow.cloud.CloudState
-import com.hyper.flow.ui.dashboard.HfCard
-import com.hyper.flow.ui.demo.DemoIndicator
-import com.hyper.flow.ui.demo.DemoIndicatorKind
+import com.hyper.flow.device.TimeFormat
 import com.hyper.flow.ui.dashboard.staggerIn
-import com.hyper.flow.ui.theme.HfColors
+import com.hyper.flow.ui.settings.SettingsViewModel
+import com.hyper.flow.ui.theme.HfDemoModeBanner
+import com.hyper.flow.ui.theme.HfEmptyStateCard
+import com.hyper.flow.ui.theme.HfSectionHeader
+import com.hyper.flow.ui.theme.HfSkeletonCard
+import com.hyper.flow.ui.theme.HfStatusBadge
+import com.hyper.flow.ui.theme.HfSurfaceCard
+import com.hyper.flow.ui.theme.HyperFlowSpacing
+import com.hyper.flow.ui.theme.HyperFlowTheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private data class ActiveAlertItem(
+    val title: String,
+    val detail: String,
+    val critical: Boolean,
+)
+
+private data class ActivityLogItem(
+    val id: String,
+    val title: String,
+    val detail: String,
+    val timestampMs: Long?,
+    val severity: String,
+    val isPumpEvent: Boolean,
+    val isRead: Boolean,
+    val icon: ImageVector,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AlertsScreen(onBack: () -> Unit, vm: AlertsViewModel = viewModel(), cloudVm: CloudViewModel = viewModel()) {
-    val s by SimulatedDevice.state.collectAsState()
+fun AlertsScreen(
+    onBack: (() -> Unit)? = null,
+    vm: AlertsViewModel = viewModel(),
+    settingsVm: SettingsViewModel = viewModel(),
+    cloudVm: CloudViewModel = viewModel(),
+) {
+    val colors = HyperFlowTheme.colors
+    val demoState by SimulatedDevice.state.collectAsState()
+    val config by settingsVm.config.collectAsState()
     val cloudState by cloudVm.state.collectAsState()
-    val devices by cloudVm.devices.collectAsState()
+    val cloudDevices by cloudVm.devices.collectAsState()
     val selectedDeviceId by cloudVm.selectedDeviceId.collectAsState()
     val hardwareEvents by cloudVm.hardwareEvents.collectAsState()
     val hardwareStatus by cloudVm.selectedStatus.collectAsState()
-    if (!s.simulated) {
-        HardwareAlertsScreen(onBack, cloudState, devices, selectedDeviceId, hardwareEvents, hardwareStatus?.faultCodes.orEmpty(), cloudVm::selectDevice)
-        return
+
+    val demoAlerts by vm.filtered.collectAsState()
+    val allDemoRecords by vm.alerts.collectAsState()
+    val severityFilter by vm.severity.collectAsState()
+    val demoUnread by vm.unreadCount.collectAsState()
+
+    val isDemo = demoState.simulated
+    val activeDevices = remember(cloudDevices) { cloudDevices.filterNot { it.revoked } }
+    val selectedDevice = remember(activeDevices, selectedDeviceId) {
+        activeDevices.firstOrNull { it.id == selectedDeviceId }
     }
-    val events by vm.filtered.collectAsState(); val filter by vm.severity.collectAsState(); val unread by vm.unreadCount.collectAsState()
-    val fmt = remember(s.config.timeFormat) { SimpleDateFormat(if (s.config.timeFormat == com.hyper.flow.device.TimeFormat.TWELVE_HOUR) "MMM d, h:mm:ss a" else "MMM d, HH:mm:ss", Locale.getDefault()) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = HfColors.Aqua) }
-            Text("Alerts", color = HfColors.TextPrimary, style = MaterialTheme.typography.headlineMedium)
-        }
-        DemoIndicator(s.simulated || events.any { it.simulated }, DemoIndicatorKind.ALERTS)
-        HfCard(Modifier.fillMaxWidth().staggerIn(0)) {
-            Text("Active alerts", color = HfColors.TextPrimary, style = MaterialTheme.typography.titleMedium)
-            val active = if (s.simulated) s.alerts else emptyList()
-            if (active.isEmpty()) Text("No active alerts", color = HfColors.Success)
-            active.forEach { a -> Text("${a.title}\n${a.detail}", color = if (a.severity == Severity.CRITICAL) HfColors.Danger else HfColors.Warning, modifier = Modifier.padding(vertical = 6.dp)) }
-        }
-        HfCard(Modifier.fillMaxWidth().staggerIn(1)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Notification history · $unread unread", color = HfColors.TextPrimary, style = MaterialTheme.typography.titleMedium)
-                TextButton(onClick = vm::markAllRead, enabled = unread > 0) { Text("Mark all read") }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("All", "Info", "Warning", "Critical").forEach { level -> FilterChip(filter == level, { vm.setFilter(level) }, label = { Text(level) }) }
-            }
-            TextButton(onClick = vm::clearResolved) { Text("Clear resolved") }
-            if (events.isEmpty()) Text("No notifications in the last 30 days.", color = HfColors.TextMuted)
-            events.forEach { event ->
-                val color = when (event.severity) { "CRITICAL" -> HfColors.Danger; "WARNING" -> HfColors.Warning; else -> HfColors.Aqua }
-                Column(Modifier.fillMaxWidth().clickable(enabled = !event.isRead) { vm.markRead(event.id) }.padding(vertical = 8.dp)) {
-                    Text("${if (event.isRead) "" else "• "}${event.title}", color = color, style = MaterialTheme.typography.bodyLarge)
-                    Text(event.description, color = HfColors.TextMuted, style = MaterialTheme.typography.bodySmall)
-                    Text("${fmt.format(Date(event.timestamp))} · ${event.severity.lowercase()}${if (event.resolved) " · resolved" else ""}", color = HfColors.TextMuted, style = MaterialTheme.typography.labelSmall)
+    val isLoadingCloud = !isDemo && selectedDevice == null &&
+        (cloudState == CloudState.CONNECTING || cloudState == CloudState.SYNCING)
+
+    val timeFmt = remember(config.timeFormat) {
+        SimpleDateFormat(
+            if (config.timeFormat == TimeFormat.TWELVE_HOUR) "MMM d, h:mm a" else "MMM d, HH:mm",
+            Locale.getDefault(),
+        )
+    }
+
+    var selectedSection by remember { mutableIntStateOf(0) } // 0 = Alerts, 1 = Pump Activity
+
+    val activeAlertItems: List<ActiveAlertItem> = remember(isDemo, demoState, hardwareStatus, config) {
+        if (isDemo) {
+            demoState.alerts
+                .filterNot {
+                    it.title.contains("float", ignoreCase = true) ||
+                        it.title.contains("Source tank", ignoreCase = true)
+                }
+                .map { ActiveAlertItem(it.title, it.detail, it.severity == Severity.CRITICAL) }
+        } else {
+            buildList {
+                val st = hardwareStatus
+                if (st != null) {
+                    if (st.ultrasonicStatus == "FAULT" || st.ultrasonicStatus == "MISSING") {
+                        add(
+                            ActiveAlertItem(
+                                title = "Ultrasonic sensor error",
+                                detail = "No valid water-level reading. Check sensor mounting and wiring.",
+                                critical = true,
+                            ),
+                        )
+                    }
+                    st.faultCodes.forEach { code ->
+                        add(
+                            ActiveAlertItem(
+                                title = formatFaultTitle(code),
+                                detail = formatFaultDetail(code),
+                                critical = true,
+                            ),
+                        )
+                    }
+                    val lvl = st.levelPct
+                    if (st.ultrasonicStatus == "OK" && lvl != null) {
+                        when {
+                            lvl <= config.criticalLowPct -> add(
+                                ActiveAlertItem("Critical low water", "Tank level is at ${lvl.toInt()}%.", true),
+                            )
+                            lvl <= config.lowWarnPct -> add(
+                                ActiveAlertItem("Low water warning", "Tank level dropped to ${lvl.toInt()}%.", false),
+                            )
+                            lvl >= config.highWarnPct -> add(
+                                ActiveAlertItem("Tank full", "Tank level reached ${lvl.toInt()}%.", false),
+                            )
+                        }
+                    }
                 }
             }
         }
     }
+
+    val historyItems: List<ActivityLogItem> = remember(isDemo, demoAlerts, hardwareEvents, severityFilter) {
+        if (isDemo) {
+            demoAlerts.map { record ->
+                val isPump = record.eventType.startsWith("pump_") || record.eventType == "mode_change"
+                ActivityLogItem(
+                    id = record.id,
+                    title = record.title,
+                    detail = record.description,
+                    timestampMs = record.timestamp,
+                    severity = record.severity,
+                    isPumpEvent = isPump,
+                    isRead = record.isRead,
+                    icon = iconForEvent(record.eventType, record.severity),
+                )
+            }
+        } else {
+            hardwareEvents
+                .filterNot { it.category == "SOURCE_TANK_EMPTY" }
+                .map { ev ->
+                    val sev = when {
+                        ev.category in setOf("CRITICAL_LOW_WATER", "SENSOR_FAILURE", "PUMP_RUNTIME_EXCEEDED", "SAFETY_EVENT") -> "CRITICAL"
+                        ev.isAlert -> "WARNING"
+                        else -> "INFO"
+                    }
+                    val isPump = ev.category in setOf("PUMP_STARTED", "PUMP_STOPPED", "PUMP_RUNTIME_EXCEEDED")
+                    ActivityLogItem(
+                        id = ev.id,
+                        title = formatHardwareCategory(ev.category),
+                        detail = ev.message.ifBlank { formatHardwareCategory(ev.category) },
+                        timestampMs = ev.timestampMs,
+                        severity = sev,
+                        isPumpEvent = isPump,
+                        isRead = true,
+                        icon = iconForHardwareCategory(ev.category, sev),
+                    )
+                }
+                .filter { severityFilter == "All" || it.severity == severityFilter.uppercase() }
+        }
+    }
+
+    val pumpHistoryItems: List<ActivityLogItem> = remember(isDemo, allDemoRecords, hardwareEvents) {
+        if (isDemo) {
+            allDemoRecords
+                .filter { it.eventType.startsWith("pump_") || it.eventType == "mode_change" || it.eventType == "err_max_runtime" }
+                .map { record ->
+                    ActivityLogItem(
+                        id = record.id,
+                        title = record.title,
+                        detail = record.description,
+                        timestampMs = record.timestamp,
+                        severity = record.severity,
+                        isPumpEvent = true,
+                        isRead = record.isRead,
+                        icon = iconForEvent(record.eventType, record.severity),
+                    )
+                }
+        } else {
+            hardwareEvents
+                .filter { it.category in setOf("PUMP_STARTED", "PUMP_STOPPED", "PUMP_RUNTIME_EXCEEDED") }
+                .map { ev ->
+                    ActivityLogItem(
+                        id = ev.id,
+                        title = formatHardwareCategory(ev.category),
+                        detail = ev.message.ifBlank { formatHardwareCategory(ev.category) },
+                        timestampMs = ev.timestampMs,
+                        severity = if (ev.category == "PUMP_RUNTIME_EXCEEDED") "WARNING" else "INFO",
+                        isPumpEvent = true,
+                        isRead = true,
+                        icon = iconForHardwareCategory(ev.category, "INFO"),
+                    )
+                }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = HyperFlowSpacing.lg, vertical = HyperFlowSpacing.md),
+        verticalArrangement = Arrangement.spacedBy(HyperFlowSpacing.md),
+    ) {
+        // Header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onBack != null) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = colors.primary)
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Alerts & Activity",
+                    color = colors.textPrimary,
+                    style = MaterialTheme.typography.headlineMedium,
+                )
+                Text(
+                    text = "System warnings, sensor health, and pump run log",
+                    color = colors.textMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (activeAlertItems.isNotEmpty()) {
+                HfStatusBadge(
+                    text = "${activeAlertItems.size} active",
+                    color = if (activeAlertItems.any { it.critical }) colors.danger else colors.warning,
+                )
+            }
+        }
+
+        if (isDemo) {
+            HfDemoModeBanner(label = "Demo Mode · Simulated alerts & activity — no external signals sent")
+        }
+
+        if (!isDemo && activeDevices.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                activeDevices.forEach { device ->
+                    FilterChip(
+                        selected = device.id == selectedDeviceId,
+                        onClick = { cloudVm.selectDevice(device.id) },
+                        label = { Text(device.name) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = colors.primaryContainer,
+                            selectedLabelColor = colors.primary,
+                        ),
+                    )
+                }
+            }
+        }
+
+        // Section Switcher: Alerts vs Pump Activity
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            val sections = listOf("Alerts", "Pump Activity")
+            sections.forEachIndexed { index, title ->
+                SegmentedButton(
+                    selected = selectedSection == index,
+                    onClick = { selectedSection = index },
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = sections.size),
+                    colors = SegmentedButtonDefaults.colors(
+                        activeContainerColor = colors.primaryContainer,
+                        activeContentColor = colors.primary,
+                        inactiveContainerColor = colors.surface,
+                        inactiveContentColor = colors.textMuted,
+                        activeBorderColor = colors.primary,
+                        inactiveBorderColor = colors.border,
+                    ),
+                    modifier = Modifier.testTag(if (index == 0) "alerts_tab_alerts" else "alerts_tab_activity"),
+                ) {
+                    Text(title, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+
+        if (isLoadingCloud) {
+            HfSkeletonCard()
+            HfSkeletonCard()
+        } else if (selectedSection == 0) {
+            // Active Alerts Card
+            HfSurfaceCard(modifier = Modifier.fillMaxWidth().staggerIn(0)) {
+                HfSectionHeader(
+                    title = "Active Alerts",
+                    subtitle = "Low water, tank full, pump malfunction & ultrasonic errors",
+                )
+                Spacer(Modifier.height(12.dp))
+                if (activeAlertItems.isEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.success.copy(alpha = 0.10f))
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CheckCircle,
+                            contentDescription = null,
+                            tint = colors.success,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Column {
+                            Text(
+                                text = "All systems normal",
+                                color = colors.textPrimary,
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                text = "No low-water, pump, or ultrasonic sensor faults detected.",
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        activeAlertItems.forEach { alert ->
+                            val tint = if (alert.critical) colors.danger else colors.warning
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(tint.copy(alpha = 0.12f))
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (alert.critical) Icons.Outlined.ErrorOutline else Icons.Outlined.WarningAmber,
+                                    contentDescription = null,
+                                    tint = tint,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = alert.title,
+                                        color = tint,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = alert.detail,
+                                        color = colors.textMuted,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Alert Notification History Card
+            HfSurfaceCard(modifier = Modifier.fillMaxWidth().staggerIn(1)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Notification History",
+                            color = colors.textPrimary,
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        if (isDemo) {
+                            Text(
+                                text = if (demoUnread > 0) "$demoUnread unread" else "All caught up",
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                    if (isDemo) {
+                        Row {
+                            if (demoUnread > 0) {
+                                TextButton(
+                                    onClick = vm::markAllRead,
+                                    modifier = Modifier.testTag("alerts_mark_all_read"),
+                                ) {
+                                    Text("Mark read")
+                                }
+                            }
+                            if (allDemoRecords.any { it.isRead }) {
+                                TextButton(
+                                    onClick = vm::clearRead,
+                                    modifier = Modifier.testTag("alerts_clear_read"),
+                                ) {
+                                    Text("Clear read")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("All", "Warning", "Critical").forEach { level ->
+                        FilterChip(
+                            selected = severityFilter == level,
+                            onClick = { vm.setFilter(level) },
+                            label = { Text(level) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = colors.primaryContainer,
+                                selectedLabelColor = colors.primary,
+                            ),
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                val alertOnlyItems = historyItems.filter { !it.isPumpEvent || it.severity != "INFO" }
+                if (alertOnlyItems.isEmpty()) {
+                    HfEmptyStateCard(
+                        icon = Icons.Outlined.NotificationsNone,
+                        title = "No alerts recorded",
+                        message = "Low-water alerts, tank-full notices, pump malfunctions, and sensor errors will appear here.",
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        alertOnlyItems.forEachIndexed { idx, item ->
+                            EventTimelineRow(
+                                item = item,
+                                timeText = item.timestampMs?.let { timeFmt.format(Date(it)) } ?: "—",
+                                onTap = if (isDemo && !item.isRead) ({ vm.markRead(item.id) }) else null,
+                            )
+                            if (idx < alertOnlyItems.lastIndex) {
+                                HorizontalDivider(color = colors.border.copy(alpha = 0.6f))
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Pump Activity History Tab
+            AnimatedVisibility(
+                visible = true,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                if (pumpHistoryItems.isEmpty()) {
+                    HfEmptyStateCard(
+                        icon = Icons.Outlined.History,
+                        title = "No pump activity yet",
+                        message = "Pump started, pump stopped, and automatic mode events will be logged here as your system runs.",
+                    )
+                } else {
+                    HfSurfaceCard(modifier = Modifier.fillMaxWidth().staggerIn(0)) {
+                        HfSectionHeader(
+                            title = "Pump Run History",
+                            subtitle = "Recent start, stop, and mode transitions",
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            pumpHistoryItems.forEachIndexed { idx, item ->
+                                EventTimelineRow(
+                                    item = item,
+                                    timeText = item.timestampMs?.let { timeFmt.format(Date(it)) } ?: "—",
+                                    onTap = null,
+                                )
+                                if (idx < pumpHistoryItems.lastIndex) {
+                                    HorizontalDivider(color = colors.border.copy(alpha = 0.6f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+    }
 }
 
 @Composable
-private fun HardwareAlertsScreen(
-    onBack: () -> Unit,
-    cloudState: CloudState,
-    devices: List<com.hyper.flow.cloud.CloudDevice>,
-    selectedId: String?,
-    events: List<com.hyper.flow.cloud.HardwareEvent>,
-    faults: List<String>,
-    onSelect: (String) -> Unit
+private fun EventTimelineRow(
+    item: ActivityLogItem,
+    timeText: String,
+    onTap: (() -> Unit)?,
 ) {
-    val fmt = remember { SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = HfColors.Aqua) }
-            Text("Hardware alerts", color = HfColors.TextPrimary, style = MaterialTheme.typography.headlineMedium)
+    val colors = HyperFlowTheme.colors
+    val tint: Color = when (item.severity) {
+        "CRITICAL" -> colors.danger
+        "WARNING" -> colors.warning
+        else -> colors.primary
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onTap != null) Modifier.clickable(onClick = onTap) else Modifier)
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(tint.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = item.icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(18.dp),
+            )
         }
-        val selectedDevice = devices.firstOrNull { it.id == selectedId }
-        val sourceLabel = if (selectedDevice?.deviceKind == "VIRTUAL") "VIRTUAL DEVICE — SIMULATED HARDWARE" else "REAL HARDWARE"
-        Text(if (cloudState == CloudState.CONNECTED) "$sourceLabel · Firestore" else "Cloud unavailable · showing last known $sourceLabel safety data", color = if (selectedDevice?.deviceKind == "VIRTUAL") HfColors.Warning else if (cloudState == CloudState.CONNECTED) HfColors.Aqua else HfColors.Warning)
-        devices.filterNot { it.revoked }.forEach { FilterChip(selectedId == it.id, { onSelect(it.id) }, label = { Text(if (it.deviceKind == "VIRTUAL") "Virtual · ${it.name}" else it.name) }) }
-        HfCard(Modifier.fillMaxWidth()) {
-            Text("Current device faults", color = HfColors.TextPrimary, style = MaterialTheme.typography.titleMedium)
-            if (faults.isEmpty()) Text("No active fault codes reported by the physical device.", color = HfColors.Success)
-            faults.forEach { Text(it, color = HfColors.Danger) }
-        }
-        HfCard(Modifier.fillMaxWidth()) {
-            Text("Hardware alert history", color = HfColors.TextPrimary, style = MaterialTheme.typography.titleMedium)
-            val alerts = events.filter { it.isAlert }
-            if (alerts.isEmpty()) Text("No hardware safety events are recorded.", color = HfColors.TextMuted)
-            alerts.forEach { e -> Text("${e.timestampMs?.let { fmt.format(Date(it)) } ?: "Time unavailable"} · ${e.category}\n${e.message}", color = HfColors.Warning, modifier = Modifier.padding(vertical = 5.dp)) }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (!item.isRead) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(colors.primary),
+                    )
+                }
+                Text(
+                    text = item.title,
+                    color = colors.textPrimary,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = if (item.isRead) FontWeight.Medium else FontWeight.Bold,
+                )
+            }
+            Text(
+                text = item.detail,
+                color = colors.textMuted,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                text = timeText,
+                color = colors.textMuted.copy(alpha = 0.8f),
+                style = MaterialTheme.typography.labelSmall,
+            )
         }
     }
+}
+
+private fun iconForEvent(code: String, severity: String): ImageVector = when {
+    code == "pump_start" -> Icons.Outlined.PlayArrow
+    code == "pump_stop" -> Icons.Outlined.Stop
+    code == "mode_change" -> Icons.Outlined.Tune
+    severity == "CRITICAL" -> Icons.Outlined.ErrorOutline
+    severity == "WARNING" -> Icons.Outlined.WarningAmber
+    else -> Icons.Outlined.CheckCircle
+}
+
+private fun iconForHardwareCategory(category: String, severity: String): ImageVector = when (category) {
+    "PUMP_STARTED" -> Icons.Outlined.PlayArrow
+    "PUMP_STOPPED" -> Icons.Outlined.Stop
+    "SENSOR_FAILURE", "CRITICAL_LOW_WATER", "PUMP_RUNTIME_EXCEEDED" -> Icons.Outlined.ErrorOutline
+    else -> if (severity == "WARNING") Icons.Outlined.WarningAmber else Icons.Outlined.CheckCircle
+}
+
+private fun formatHardwareCategory(category: String): String = when (category) {
+    "LOW_WATER" -> "Low Water Warning"
+    "CRITICAL_LOW_WATER" -> "Critical Low Water"
+    "HIGH_WATER", "OVERFLOW_WARNING" -> "Tank Full Notification"
+    "PUMP_STARTED" -> "Pump Started"
+    "PUMP_STOPPED" -> "Pump Stopped"
+    "PUMP_RUNTIME_EXCEEDED" -> "Pump Malfunction / Max Runtime"
+    "SENSOR_FAILURE" -> "Ultrasonic Sensor Error"
+    "DEVICE_DISCONNECTED" -> "Device Offline"
+    "DEVICE_RECONNECTED" -> "Device Reconnected (Power Recovered)"
+    else -> category.replace('_', ' ').lowercase().replaceFirstChar(Char::uppercase)
+}
+
+private fun formatFaultTitle(code: String): String = when {
+    code.contains("SENSOR", ignoreCase = true) -> "Ultrasonic sensor error"
+    code.contains("RUNTIME", ignoreCase = true) || code.contains("PUMP", ignoreCase = true) -> "Pump malfunction / timeout"
+    else -> "Controller safety alert ($code)"
+}
+
+private fun formatFaultDetail(code: String): String = when {
+    code.contains("SENSOR", ignoreCase = true) -> "The ultrasonic sensor reported an invalid reading. Pump start is locked for safety."
+    code.contains("RUNTIME", ignoreCase = true) -> "Pump exceeded its continuous runtime limit and shut down automatically."
+    else -> "Inspect your HyperFlow controller and verify normal water-level readings."
 }

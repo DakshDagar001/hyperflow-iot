@@ -1,415 +1,916 @@
 package com.hyper.flow.ui.dashboard
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Sensors
+import androidx.compose.material.icons.outlined.Straighten
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.outlined.WaterDrop
+import androidx.compose.material.icons.outlined.WifiOff
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.hyper.flow.BuildConfig
+import com.hyper.flow.cloud.CloudDevice
+import com.hyper.flow.cloud.CloudState
+import com.hyper.flow.cloud.CloudViewModel
+import com.hyper.flow.cloud.HardwareStatus
 import com.hyper.flow.device.DeviceState
+import com.hyper.flow.device.MeasurementUnits
 import com.hyper.flow.device.PumpMode
 import com.hyper.flow.device.Severity
-import com.hyper.flow.ui.theme.HfColors
-import com.hyper.flow.ui.demo.DemoIndicator
-import com.hyper.flow.ui.demo.DemoIndicatorKind
-import com.hyper.flow.ui.theme.ThemeMode
+import com.hyper.flow.device.TankCalculations
+import com.hyper.flow.device.TankConfig
+import com.hyper.flow.ui.settings.SettingsViewModel
+import com.hyper.flow.ui.theme.HfDemoModeBanner
+import com.hyper.flow.ui.theme.HfEmptyStateCard
+import com.hyper.flow.ui.theme.HfMetricTile
+import com.hyper.flow.ui.theme.HfSkeletonCard
+import com.hyper.flow.ui.theme.HfStatusBadge
+import com.hyper.flow.ui.theme.HfSurfaceCard
+import com.hyper.flow.ui.theme.HyperFlowSpacing
+import com.hyper.flow.ui.theme.HyperFlowTheme
 import com.hyper.flow.ui.theme.ThemeViewModel
-import com.hyper.flow.cloud.CloudViewModel
-import com.hyper.flow.cloud.CloudState
-import com.hyper.flow.cloud.CloudDevice
-import com.hyper.flow.cloud.HardwareStatus
 import kotlinx.coroutines.delay
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-private fun ageText(ms: Long): String {
-    val sec = (ms / 1000).coerceAtLeast(0)
+private data class DashboardSnapshot(
+    val isDemo: Boolean,
+    val deviceLabel: String,
+    val online: Boolean,
+    val lastUpdatedLabel: String,
+    val levelPct: Float?,
+    val currentLitres: Float?,
+    val totalCapacityLitres: Float?,
+    val remainingLitres: Float?,
+    val waterHeightCm: Float?,
+    val sensorDistanceCm: Float?,
+    val sensorOk: Boolean,
+    val pumpOn: Boolean,
+    val pumpMalfunction: Boolean,
+    val pumpStatusText: String,
+    val pumpSubtitle: String,
+    val isAutoMode: Boolean,
+    val pumpOnPct: Int,
+    val pumpOffPct: Int,
+    val lowWarnPct: Int,
+    val criticalLowPct: Int,
+    val highWarnPct: Int,
+    val estimatedFillMinutes: Int?,
+    val powerRecoveryNote: String,
+    val activeAlertTitle: String?,
+    val activeAlertDetail: String?,
+    val activeAlertCritical: Boolean,
+    val alertCount: Int,
+    val units: MeasurementUnits,
+)
+
+private fun formatAge(ms: Long?): String {
+    if (ms == null) return "Waiting for update"
+    val sec = (ms / 1000L).coerceAtLeast(0L)
     return when {
-        sec < 2 -> "just now"
-        sec < 60 -> "${sec}s ago"
-        sec < 3600 -> "${sec / 60} min ago"
-        else -> "${sec / 3600} h ago"
+        sec < 5 -> "Updated just now"
+        sec < 60 -> "Updated ${sec}s ago"
+        sec < 3600 -> "Updated ${sec / 60}m ago"
+        else -> "Updated ${sec / 3600}h ago"
     }
 }
 
-private fun alarmText(minutes: Float?): String {
+private fun formatVolume(litres: Float?, units: MeasurementUnits): String {
+    if (litres == null || !litres.isFinite()) return "—"
+    return if (units == MeasurementUnits.IMPERIAL) {
+        "${(litres * 0.264172f).roundToInt()} gal"
+    } else {
+        "${litres.roundToInt()} L"
+    }
+}
+
+private fun formatLength(cm: Float?, units: MeasurementUnits): String {
+    if (cm == null || !cm.isFinite()) return "—"
+    return if (units == MeasurementUnits.IMPERIAL) {
+        "%.1f in".format(cm / 2.54f)
+    } else {
+        "%.1f cm".format(cm)
+    }
+}
+
+private fun formatFillDuration(minutes: Int?): String {
     if (minutes == null) return "—"
-    val m = minutes.toInt()
-    return if (m >= 60) "${m / 60} h ${m % 60} min" else "$m min"
+    return when {
+        minutes <= 1 -> "< 1 min"
+        minutes >= 60 -> "${minutes / 60}h ${minutes % 60}m"
+        else -> "~$minutes min"
+    }
+}
+
+private fun buildDemoSnapshot(s: DeviceState, nowMs: Long): DashboardSnapshot {
+    val cfg = s.config
+    val calculatedCap = TankCalculations.capacityLitres(cfg) ?: cfg.capacityLitres
+    val validLevel = if (s.sensorOk && s.levelPct.isFinite()) s.levelPct.coerceIn(0f, 100f) else null
+    val currentL = if (validLevel != null && calculatedCap != null) calculatedCap * validLevel / 100f else null
+    val remainingL = if (calculatedCap != null && currentL != null) (calculatedCap - currentL).coerceAtLeast(0f) else null
+    val targetFillL = if (calculatedCap != null && validLevel != null) {
+        ((cfg.pumpOffPct - validLevel).coerceAtLeast(0f) / 100f) * calculatedCap
+    } else {
+        null
+    }
+    val estFillMin = if (s.pumpOn && s.sensorOk && targetFillL != null && s.inflowLpm > 0.5f) {
+        ceil(targetFillL / s.inflowLpm).toInt().coerceAtLeast(1)
+    } else {
+        null
+    }
+
+    val scopedAlerts = s.alerts.filterNot {
+        it.title.contains("float", ignoreCase = true) || it.title.contains("Source tank", ignoreCase = true)
+    }
+    val topAlert = scopedAlerts.firstOrNull()
+    val pumpRunMin = s.runSeconds / 60
+    val pumpRunSec = s.runSeconds % 60
+
+    return DashboardSnapshot(
+        isDemo = true,
+        deviceLabel = cfg.name.ifBlank { "Main Tank" },
+        online = s.connected,
+        lastUpdatedLabel = formatAge(if (s.lastUpdateMs > 0) nowMs - s.lastUpdateMs else null),
+        levelPct = validLevel,
+        currentLitres = currentL,
+        totalCapacityLitres = calculatedCap,
+        remainingLitres = remainingL,
+        waterHeightCm = if (validLevel != null) cfg.heightCm * validLevel / 100f else null,
+        sensorDistanceCm = if (validLevel != null) s.sensorDistanceCm else null,
+        sensorOk = s.sensorOk,
+        pumpOn = s.pumpOn,
+        pumpMalfunction = !s.sensorOk,
+        pumpStatusText = when {
+            !s.sensorOk -> "LOCKED"
+            s.pumpOn -> "ON"
+            else -> "OFF"
+        },
+        pumpSubtitle = when {
+            !s.sensorOk -> "Sensor error lock"
+            s.pumpOn -> "Running · ${pumpRunMin}m ${pumpRunSec}s"
+            else -> "Standby"
+        },
+        isAutoMode = s.mode == PumpMode.AUTO,
+        pumpOnPct = cfg.pumpOnPct,
+        pumpOffPct = cfg.pumpOffPct,
+        lowWarnPct = cfg.lowWarnPct,
+        criticalLowPct = cfg.criticalLowPct,
+        highWarnPct = cfg.highWarnPct,
+        estimatedFillMinutes = estFillMin,
+        powerRecoveryNote = "Auto-resume ready",
+        activeAlertTitle = topAlert?.title,
+        activeAlertDetail = topAlert?.detail,
+        activeAlertCritical = topAlert?.severity == Severity.CRITICAL,
+        alertCount = scopedAlerts.size,
+        units = cfg.measurementUnits,
+    )
+}
+
+private fun buildHardwareSnapshot(
+    cloudState: CloudState,
+    device: CloudDevice,
+    status: HardwareStatus?,
+    cfg: TankConfig,
+    nowMs: Long,
+): DashboardSnapshot {
+    val ageMs = status?.updatedAtMs?.let { (nowMs - it).coerceAtLeast(0L) }
+    val online = ageMs != null && ageMs < 20_000L && cloudState == CloudState.CONNECTED
+    val sensorOk = status?.ultrasonicStatus == "OK"
+    val levelPct = if (sensorOk) status?.levelPct?.toFloat()?.coerceIn(0f, 100f) else null
+    val calculatedCap = TankCalculations.capacityLitres(cfg) ?: cfg.capacityLitres
+    val currentL = status?.volumeLitres?.toFloat()
+        ?: if (levelPct != null && calculatedCap != null) calculatedCap * levelPct / 100f else null
+    val remainingL = if (calculatedCap != null && currentL != null) (calculatedCap - currentL).coerceAtLeast(0f) else null
+    val pumpOn = status?.relayOutputState == "ON" || status?.pumpStatus == "ON"
+    val faults = status?.faultCodes.orEmpty()
+    val pumpMalfunction = faults.any { it.contains("PUMP", ignoreCase = true) || it.contains("RUNTIME", ignoreCase = true) } ||
+        status?.safetyState == "FAULT"
+
+    val alertTitle: String?
+    val alertDetail: String?
+    val alertCritical: Boolean
+    when {
+        faults.isNotEmpty() -> {
+            alertTitle = "System fault detected"
+            alertDetail = faults.joinToString(" · ")
+            alertCritical = true
+        }
+        status != null && !sensorOk -> {
+            alertTitle = "Ultrasonic sensor error"
+            alertDetail = "No valid water-level reading. Check sensor wiring and alignment."
+            alertCritical = true
+        }
+        !online -> {
+            alertTitle = "Device offline"
+            alertDetail = "Showing last confirmed reading. Controller resumes automatically when power/Wi-Fi returns."
+            alertCritical = false
+        }
+        levelPct != null && levelPct <= cfg.criticalLowPct -> {
+            alertTitle = "Critical low water"
+            alertDetail = "Tank level is at ${levelPct.roundToInt()}%."
+            alertCritical = true
+        }
+        levelPct != null && levelPct <= cfg.lowWarnPct -> {
+            alertTitle = "Low water warning"
+            alertDetail = "Tank level is at ${levelPct.roundToInt()}%."
+            alertCritical = false
+        }
+        levelPct != null && levelPct >= cfg.highWarnPct -> {
+            alertTitle = "Tank full"
+            alertDetail = "Tank level reached ${levelPct.roundToInt()}%."
+            alertCritical = false
+        }
+        else -> {
+            alertTitle = null
+            alertDetail = null
+            alertCritical = false
+        }
+    }
+
+    return DashboardSnapshot(
+        isDemo = false,
+        deviceLabel = device.name,
+        online = online,
+        lastUpdatedLabel = formatAge(ageMs),
+        levelPct = levelPct,
+        currentLitres = currentL,
+        totalCapacityLitres = calculatedCap,
+        remainingLitres = remainingL,
+        waterHeightCm = if (levelPct != null) cfg.heightCm * levelPct / 100f else null,
+        sensorDistanceCm = status?.distanceCm?.toFloat(),
+        sensorOk = sensorOk,
+        pumpOn = pumpOn,
+        pumpMalfunction = pumpMalfunction,
+        pumpStatusText = when {
+            pumpMalfunction -> "FAULT"
+            pumpOn -> "ON"
+            status == null -> "—"
+            else -> "OFF"
+        },
+        pumpSubtitle = when {
+            pumpMalfunction -> "Check pump alerts"
+            pumpOn -> "Active filling"
+            status == null -> "Awaiting telemetry"
+            else -> "Standby"
+        },
+        isAutoMode = (status?.pumpMode ?: if (cfg.automaticEnabled) "AUTO" else "MANUAL") == "AUTO",
+        pumpOnPct = cfg.pumpOnPct,
+        pumpOffPct = cfg.pumpOffPct,
+        lowWarnPct = cfg.lowWarnPct,
+        criticalLowPct = cfg.criticalLowPct,
+        highWarnPct = cfg.highWarnPct,
+        estimatedFillMinutes = null,
+        powerRecoveryNote = if (online) "Recovered & active" else "Auto-resume ready",
+        activeAlertTitle = alertTitle,
+        activeAlertDetail = alertDetail,
+        activeAlertCritical = alertCritical,
+        alertCount = if (alertTitle != null) maxOf(1, faults.size) else 0,
+        units = cfg.measurementUnits,
+    )
 }
 
 @Composable
-fun HomeScreen(vm: DashboardViewModel = viewModel(), themeVm: ThemeViewModel = viewModel(), cloudVm: CloudViewModel = viewModel(), onAlerts: () -> Unit = {}) {
-    val s by vm.device.collectAsState()
-    val name by vm.userName.collectAsState()
-    val unreadAlerts by vm.unreadAlerts.collectAsState()
-    val themeMode by themeVm.mode.collectAsState()
+fun HomeScreen(
+    vm: DashboardViewModel = viewModel(),
+    settingsVm: SettingsViewModel = viewModel(),
+    themeVm: ThemeViewModel = viewModel(),
+    cloudVm: CloudViewModel = viewModel(),
+    onAlerts: () -> Unit = {},
+    onOpenPump: () -> Unit = {},
+    onOpenTank: () -> Unit = {},
+    onPairDevice: () -> Unit = {},
+) {
+    val colors = HyperFlowTheme.colors
+    val demoState by vm.device.collectAsState()
+    val config by settingsVm.config.collectAsState()
+    val userName by vm.userName.collectAsState()
     val cloudState by cloudVm.state.collectAsState()
     val cloudDevices by cloudVm.devices.collectAsState()
     val selectedDeviceId by cloudVm.selectedDeviceId.collectAsState()
     val hardwareStatus by cloudVm.selectedStatus.collectAsState()
-    val timeFmt = remember(s.config.timeFormat) { SimpleDateFormat(if (s.config.timeFormat == com.hyper.flow.device.TimeFormat.TWELVE_HOUR) "h:mm:ss a" else "HH:mm:ss", Locale.getDefault()) }
-    val levelColor = bandColor(s)
-    val isDark = themeMode == ThemeMode.DARK
+
+    val activeDevices = remember(cloudDevices) { cloudDevices.filterNot { it.revoked } }
+    val selectedDevice = remember(activeDevices, selectedDeviceId) {
+        activeDevices.firstOrNull { it.id == selectedDeviceId }
+    }
+
+    val nowMs by produceState(initialValue = System.currentTimeMillis()) {
+        while (true) {
+            delay(1000)
+            value = System.currentTimeMillis()
+        }
+    }
+
+    val snapshot: DashboardSnapshot? = when {
+        demoState.simulated -> buildDemoSnapshot(demoState, nowMs)
+        selectedDevice != null -> buildHardwareSnapshot(cloudState, selectedDevice, hardwareStatus, config, nowMs)
+        else -> null
+    }
+
+    val isLoadingCloud = !demoState.simulated &&
+        selectedDevice == null &&
+        (cloudState == CloudState.CONNECTING || cloudState == CloudState.SYNCING)
+
+    var showPreviewTools by remember { mutableStateOf(false) }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = HyperFlowSpacing.lg, vertical = HyperFlowSpacing.md),
+        verticalArrangement = Arrangement.spacedBy(HyperFlowSpacing.md),
     ) {
-        // Header
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
+        // Header row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    if (name.isNotEmpty()) "Hello, $name" else "Hello",
-                    color = HfColors.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold
+                    text = if (userName.isNotEmpty()) "Hello, $userName" else "HyperFlow",
+                    color = colors.textPrimary,
+                    style = MaterialTheme.typography.headlineMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Text("Your water system at a glance", color = HfColors.TextMuted, fontSize = 14.sp)
-            }
-            IconButton(onClick = { themeVm.set(if (isDark) ThemeMode.LIGHT else ThemeMode.DARK) }) {
-                Crossfade(isDark, label = "themeIcon") { dark ->
-                    Icon(
-                        if (dark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                        contentDescription = "Switch theme", tint = HfColors.Aqua
+                Spacer(Modifier.height(2.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val connColor = when {
+                        snapshot?.online == true -> colors.success
+                        isLoadingCloud -> colors.primary
+                        else -> colors.warning
+                    }
+                    val connLabel = when {
+                        snapshot == null && isLoadingCloud -> "Connecting"
+                        snapshot == null -> "No device"
+                        snapshot.online -> "Online"
+                        else -> "Offline"
+                    }
+                    HfStatusBadge(
+                        text = connLabel,
+                        color = connColor,
+                        pulse = snapshot?.online == true,
                     )
-                }
-            }
-            BadgedBox(badge = { if (unreadAlerts > 0) Badge { Text("$unreadAlerts") } }) {
-                IconButton(onClick = onAlerts) { Icon(Icons.Outlined.Notifications, contentDescription = "Alerts", tint = HfColors.Aqua) }
-            }
-        }
-
-        if (!s.simulated) {
-            HardwareDashboardCard(cloudState, cloudDevices, selectedDeviceId, hardwareStatus, cloudVm::selectDevice)
-        } else {
-        // Status pills
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DemoIndicator(s.simulated, DemoIndicatorKind.DASHBOARD)
-            if (s.safetyLocked) DotPill("INTERLOCK ACTIVE", HfColors.Danger, pulse = true)
-            else DotPill("INTERLOCKS SAFE", HfColors.Success, pulse = true)
-        }
-
-        ConnectionCard(s, timeFmt, Modifier.fillMaxWidth().staggerIn(0))
-
-        // Tank hero
-        HfCard(Modifier.fillMaxWidth().staggerIn(1)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(width = 130.dp, height = 200.dp), contentAlignment = Alignment.Center) {
-                    TankGauge(
-                        level = if (s.sensorOk) s.levelPct / 100f else 0f,
-                        color = levelColor,
-                        modifier = Modifier.fillMaxSize(),
-                        markers = listOf(s.config.pumpOnPct, s.config.pumpOffPct, s.config.lowWarnPct, s.config.highWarnPct)
-                    )
-                    if (s.sensorOk) {
-                        AnimatedNumber(
-                            s.levelPct, 0,
-                            if (s.levelPct > 45f) Color.White else HfColors.TextPrimary,
-                            30.sp, suffix = "%"
+                    if (snapshot != null) {
+                        Text(
+                            text = snapshot.deviceLabel,
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                    } else {
-                        Text("--", color = HfColors.TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-                Spacer(Modifier.width(20.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    StatusChip(bandLabel(s), levelColor)
-                    if (s.sensorOk) {
-                        s.litres?.let { Metric("Available", "${if (s.config.measurementUnits == com.hyper.flow.device.MeasurementUnits.IMPERIAL) (it * 0.264172f).roundToInt() else it.roundToInt()} ${if (s.config.measurementUnits == com.hyper.flow.device.MeasurementUnits.IMPERIAL) "gal" else "L"}") }
-                        s.emptyLitres?.let { Metric("Empty space", "${if (s.config.measurementUnits == com.hyper.flow.device.MeasurementUnits.IMPERIAL) (it * 0.264172f).roundToInt() else it.roundToInt()} ${if (s.config.measurementUnits == com.hyper.flow.device.MeasurementUnits.IMPERIAL) "gal" else "L"}") }
-                        Metric("Water height", "%.1f %s".format(if (s.config.measurementUnits == com.hyper.flow.device.MeasurementUnits.IMPERIAL) s.waterCm / 2.54f else s.waterCm, if (s.config.measurementUnits == com.hyper.flow.device.MeasurementUnits.IMPERIAL) "in" else "cm"))
-                        Metric("Sensor distance", "%.1f %s".format(if (s.config.measurementUnits == com.hyper.flow.device.MeasurementUnits.IMPERIAL) s.sensorDistanceCm / 2.54f else s.sensorDistanceCm, if (s.config.measurementUnits == com.hyper.flow.device.MeasurementUnits.IMPERIAL) "in" else "cm"))
-                    } else {
-                        Text("Waiting for a valid sensor reading", color = HfColors.TextMuted, fontSize = 13.sp)
                     }
                 }
             }
-        }
 
-        // Flow tiles
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            StatTile("INFLOW", if (s.pumpOn) "pump running" else "pump off", Modifier.weight(1f).staggerIn(2)) {
-                NumberWithUnit(if (s.config.measurementUnits == com.hyper.flow.device.MeasurementUnits.IMPERIAL) s.inflowLpm * 0.264172f else s.inflowLpm, 1, if (s.config.measurementUnits == com.hyper.flow.device.MeasurementUnits.IMPERIAL) "gal/min" else "L/min", HfColors.Aqua)
-            }
-            StatTile("OUTFLOW", "household draw", Modifier.weight(1f).staggerIn(2)) {
-                NumberWithUnit(if (s.config.measurementUnits == com.hyper.flow.device.MeasurementUnits.IMPERIAL) s.outflowLpm * 0.264172f else s.outflowLpm, 1, if (s.config.measurementUnits == com.hyper.flow.device.MeasurementUnits.IMPERIAL) "gal/min" else "L/min", HfColors.TextPrimary)
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            StatTile("MOTOR CURRENT", "limit %.0f A".format(s.motorLimitAmps), Modifier.weight(1f).staggerIn(3)) {
-                NumberWithUnit(s.motorAmps, 2, "A", if (s.motorAmps > 0f) HfColors.Warning else HfColors.TextPrimary)
-            }
-            StatTile("TIME TO ALARM", "at current draw", Modifier.weight(1f).staggerIn(3)) {
-                Text(
-                    alarmText(s.minutesToLowAlarm), color = HfColors.TextPrimary,
-                    fontSize = 22.sp, fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        // Pump + mode
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            HfCard(Modifier.weight(1f).staggerIn(4)) {
-                Text("Pump", color = HfColors.TextMuted, fontSize = 12.sp)
-                Text(
-                    if (s.pumpOn) "ON" else "OFF",
-                    color = if (s.pumpOn) HfColors.Success else HfColors.TextPrimary,
-                    fontSize = 28.sp, fontWeight = FontWeight.Bold
-                )
-                Text(
-                    when {
-                        s.safetyLocked -> "Locked by safety"
-                        s.pumpOn -> "Running"
-                        else -> "Stopped"
-                    },
-                    color = if (s.safetyLocked) HfColors.Danger else HfColors.TextMuted, fontSize = 12.sp
-                )
-            }
-            HfCard(Modifier.weight(1f).staggerIn(4)) {
-                Text("Mode", color = HfColors.TextMuted, fontSize = 12.sp)
-                Text(
-                    if (s.mode == PumpMode.AUTO) "Auto" else "Manual",
-                    color = HfColors.Aqua, fontSize = 28.sp, fontWeight = FontWeight.Bold
-                )
-                Text(
-                    if (s.mode == PumpMode.AUTO) "On ${s.config.pumpOnPct}% · off ${s.config.pumpOffPct}%"
-                    else "You control the pump",
-                    color = HfColors.TextMuted, fontSize = 12.sp
-                )
-            }
-        }
-
-        // Safety
-        HfCard(Modifier.fillMaxWidth().staggerIn(5)) {
-            Text("Safety & protection", color = HfColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-            Spacer(Modifier.height(6.dp))
-            StatusRow(
-                "Overflow float switch",
-                if (s.overflowFloatTripped) "TRIGGERED" else "Normal",
-                if (s.overflowFloatTripped) HfColors.Danger else HfColors.Success
-            )
-            StatusRow(
-                "Source tank float switch",
-                if (s.sourceTankEmpty) "EMPTY" else "Water available",
-                if (s.sourceTankEmpty) HfColors.Danger else HfColors.Success
-            )
-            StatusRow(
-                "Level sensor",
-                if (s.sensorOk) "OK" else "FAULT",
-                if (s.sensorOk) HfColors.Success else HfColors.Danger
-            )
-            Text(
-                "Protection runs on the ESP8266 itself, even if this app or Wi-Fi disconnects.",
-                color = HfColors.TextMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)
-            )
-        }
-
-        // Alerts
-        val alerts = s.alerts
-        HfCard(Modifier.fillMaxWidth().animateContentSize().staggerIn(6)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "Active alerts", color = HfColors.TextPrimary,
-                    fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f)
-                )
-                if (alerts.isNotEmpty()) StatusChip("${alerts.size}", HfColors.Warning)
-            }
-            Spacer(Modifier.height(10.dp))
-            if (alerts.isEmpty()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.CheckCircle, null, tint = HfColors.Success)
-                    Spacer(Modifier.width(10.dp))
-                    Text("All systems normal", color = HfColors.TextPrimary)
-                }
-            } else {
-                alerts.forEach { a ->
-                    val c = if (a.severity == Severity.CRITICAL) HfColors.Danger else HfColors.Warning
-                    Row(Modifier.padding(vertical = 6.dp)) {
+                IconButton(
+                    onClick = { themeVm.toggle(colors.isDark) },
+                    modifier = Modifier.testTag("dashboard_theme_toggle"),
+                ) {
+                    Crossfade(colors.isDark, label = "theme_toggle_icon") { dark ->
                         Icon(
-                            if (a.severity == Severity.CRITICAL) Icons.Outlined.ErrorOutline else Icons.Outlined.WarningAmber,
-                            null, tint = c
+                            imageVector = if (dark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                            contentDescription = "Switch appearance theme",
+                            tint = colors.primary,
                         )
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text(a.title, color = c, fontWeight = FontWeight.SemiBold)
-                            Text(a.detail, color = HfColors.TextMuted, fontSize = 13.sp)
+                    }
+                }
+                BadgedBox(
+                    badge = {
+                        val count = snapshot?.alertCount ?: 0
+                        if (count > 0) {
+                            Badge(containerColor = colors.danger, contentColor = Color.White) {
+                                Text(if (count > 9) "9+" else "$count")
+                            }
+                        }
+                    },
+                ) {
+                    IconButton(
+                        onClick = onAlerts,
+                        modifier = Modifier.testTag("dashboard_alerts_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Notifications,
+                            contentDescription = "Open alerts",
+                            tint = colors.primary,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Multi-device switcher (only if 2+ paired devices exist and not in demo preview)
+        if (!demoState.simulated && activeDevices.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                activeDevices.forEach { device ->
+                    FilterChip(
+                        selected = device.id == selectedDeviceId,
+                        onClick = { cloudVm.selectDevice(device.id) },
+                        label = { Text(device.name) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = colors.primaryContainer,
+                            selectedLabelColor = colors.primary,
+                        ),
+                    )
+                }
+            }
+        }
+
+        // Full-App Demo Mode banner (strictly local simulation — zero external signals)
+        AnimatedVisibility(
+            visible = demoState.simulated,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            HfDemoModeBanner(
+                label = "Demo Mode · Local simulation — no external signals sent",
+                actionLabel = "Exit",
+                onAction = { vm.setDemoPreview(false) },
+            )
+        }
+
+        when {
+            isLoadingCloud -> {
+                HfSkeletonCard()
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    HfSkeletonCard(modifier = Modifier.weight(1f))
+                    HfSkeletonCard(modifier = Modifier.weight(1f))
+                }
+            }
+
+            snapshot == null -> {
+                HfSurfaceCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_unpaired_card"),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.WaterDrop,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(26.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ESP8266 Not Connected Yet",
+                                color = colors.textPrimary,
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = "Configure your tank, thresholds, and Safety PIN freely now — pair your ESP8266 whenever you are ready.",
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = onPairDevice,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.primary,
+                                contentColor = colors.onPrimary,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("dashboard_pair_esp_button"),
+                        ) {
+                            Text("Pair ESP8266", style = MaterialTheme.typography.labelLarge)
+                        }
+                        if (BuildConfig.DEBUG) {
+                            OutlinedButton(
+                                onClick = { vm.setDemoPreview(true) },
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.65f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("dashboard_start_demo_button"),
+                            ) {
+                                Text("Full Demo Mode", color = colors.warning, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
+                // Quick Actions remain fully accessible even before ESP8266 pairing
+                DashboardQuickActionsRow(
+                    alertCount = 0,
+                    onOpenPump = onOpenPump,
+                    onOpenTank = onOpenTank,
+                    onAlerts = onAlerts,
+                )
+            }
+
+            else -> {
+                val levelColor = levelAccentColor(
+                    levelPct = snapshot.levelPct,
+                    sensorOk = snapshot.sensorOk,
+                    lowWarnPct = snapshot.lowWarnPct,
+                    criticalLowPct = snapshot.criticalLowPct,
+                    highWarnPct = snapshot.highWarnPct,
+                    colors = colors,
+                )
+                val bandText = levelBandText(
+                    levelPct = snapshot.levelPct,
+                    sensorOk = snapshot.sensorOk,
+                    lowWarnPct = snapshot.lowWarnPct,
+                    criticalLowPct = snapshot.criticalLowPct,
+                    highWarnPct = snapshot.highWarnPct,
+                )
+
+                // Hero Water Tank Visualization Card
+                HfSurfaceCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .staggerIn(0)
+                        .testTag("dashboard_tank_hero"),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RectangularTankVisual(
+                            levelPct = snapshot.levelPct,
+                            sensorOk = snapshot.sensorOk,
+                            accentColor = levelColor,
+                            pumpOnPct = snapshot.pumpOnPct,
+                            pumpOffPct = snapshot.pumpOffPct,
+                            isFilling = snapshot.pumpOn,
+                            modifier = Modifier.size(width = 126.dp, height = 188.dp),
+                        )
+                        Spacer(Modifier.width(18.dp))
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            HfStatusBadge(
+                                text = bandText,
+                                color = levelColor,
+                                icon = if (snapshot.sensorOk) Icons.Outlined.WaterDrop else Icons.Outlined.ErrorOutline,
+                            )
+                            Metric(
+                                label = "Current Volume",
+                                value = formatVolume(snapshot.currentLitres, snapshot.units),
+                                emphasis = true,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(Modifier.weight(1f)) {
+                                    Metric(
+                                        label = "Total Capacity",
+                                        value = formatVolume(snapshot.totalCapacityLitres, snapshot.units),
+                                    )
+                                }
+                                Box(Modifier.weight(1f)) {
+                                    Metric(
+                                        label = "Remaining",
+                                        value = formatVolume(snapshot.remainingLitres, snapshot.units),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (snapshot.sensorOk && snapshot.waterHeightCm != null) {
+                                    "Depth ${formatLength(snapshot.waterHeightCm, snapshot.units)} · ${snapshot.lastUpdatedLabel}"
+                                } else {
+                                    snapshot.lastUpdatedLabel
+                                },
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                // Active Alert Banner (appears smoothly only when an alert needs attention)
+                AnimatedVisibility(
+                    visible = snapshot.activeAlertTitle != null,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    val alertTint = if (snapshot.activeAlertCritical) colors.danger else colors.warning
+                    Surface(
+                        onClick = onAlerts,
+                        shape = RoundedCornerShape(16.dp),
+                        color = alertTint.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, alertTint.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dashboard_active_alert_banner"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (snapshot.activeAlertCritical) {
+                                    Icons.Outlined.ErrorOutline
+                                } else {
+                                    Icons.Outlined.WarningAmber
+                                },
+                                contentDescription = null,
+                                tint = alertTint,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = snapshot.activeAlertTitle.orEmpty(),
+                                    color = alertTint,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = snapshot.activeAlertDetail.orEmpty(),
+                                    color = colors.textMuted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Compact 2x2 System Status Grid
+                Row(
+                    modifier = Modifier.fillMaxWidth().staggerIn(1),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    HfMetricTile(
+                        label = "PUMP",
+                        value = snapshot.pumpStatusText,
+                        subtitle = snapshot.pumpSubtitle,
+                        icon = Icons.Outlined.PowerSettingsNew,
+                        accentColor = when {
+                            snapshot.pumpMalfunction -> colors.danger
+                            snapshot.pumpOn -> colors.success
+                            else -> colors.textMuted
+                        },
+                        onClick = onOpenPump,
+                        modifier = Modifier.weight(1f).testTag("status_tile_pump"),
+                    )
+                    HfMetricTile(
+                        label = "MODE",
+                        value = if (snapshot.isAutoMode) "AUTO" else "MANUAL",
+                        subtitle = if (snapshot.isAutoMode) {
+                            "ON ${snapshot.pumpOnPct}% · OFF ${snapshot.pumpOffPct}%"
+                        } else {
+                            "Manual control"
+                        },
+                        icon = Icons.Outlined.Tune,
+                        accentColor = colors.primary,
+                        onClick = onOpenPump,
+                        modifier = Modifier.weight(1f).testTag("status_tile_mode"),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().staggerIn(2),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    HfMetricTile(
+                        label = "ULTRASONIC",
+                        value = if (snapshot.sensorOk) "OK" else "FAULT",
+                        subtitle = if (snapshot.sensorOk) {
+                            "Dist ${formatLength(snapshot.sensorDistanceCm, snapshot.units)}"
+                        } else {
+                            "Sensor check needed"
+                        },
+                        icon = if (snapshot.sensorOk) Icons.Outlined.Sensors else Icons.Outlined.WifiOff,
+                        accentColor = if (snapshot.sensorOk) colors.success else colors.danger,
+                        onClick = onOpenTank,
+                        modifier = Modifier.weight(1f).testTag("status_tile_sensor"),
+                    )
+                    HfMetricTile(
+                        label = if (snapshot.pumpOn) "EST. FILL TIME" else "POWER RECOVERY",
+                        value = if (snapshot.pumpOn) {
+                            formatFillDuration(snapshot.estimatedFillMinutes)
+                        } else {
+                            "READY"
+                        },
+                        subtitle = if (snapshot.pumpOn) {
+                            if (snapshot.estimatedFillMinutes != null) {
+                                "To ${snapshot.pumpOffPct}% target"
+                            } else {
+                                "Estimating fill rate"
+                            }
+                        } else {
+                            snapshot.powerRecoveryNote
+                        },
+                        icon = if (snapshot.pumpOn) Icons.Outlined.Schedule else Icons.Outlined.Bolt,
+                        accentColor = if (snapshot.pumpOn) colors.primary else colors.success,
+                        modifier = Modifier.weight(1f).testTag("status_tile_fill_time"),
+                    )
+                }
+
+                // Quick Actions Row
+                DashboardQuickActionsRow(
+                    alertCount = snapshot.alertCount,
+                    onOpenPump = onOpenPump,
+                    onOpenTank = onOpenTank,
+                    onAlerts = onAlerts,
+                    modifier = Modifier.staggerIn(3),
+                )
+
+                // Compact Collapsible Preview Controls (Debug Demo Mode only)
+                if (snapshot.isDemo && BuildConfig.DEBUG) {
+                    HfSurfaceCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.CheckCircle,
+                                    contentDescription = null,
+                                    tint = colors.warning,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Demo Preview Controls",
+                                    color = colors.textPrimary,
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                            }
+                            TextButton(onClick = { showPreviewTools = !showPreviewTools }) {
+                                Text(if (showPreviewTools) "Hide" else "Test states")
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = if (showPreviewTools) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                        AnimatedVisibility(visible = showPreviewTools) {
+                            Column(
+                                modifier = Modifier.padding(top = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                HorizontalDivider(color = colors.border)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = { vm.nudgeLevel(-20f) },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) { Text("Drain 20%") }
+                                    OutlinedButton(
+                                        onClick = { vm.nudgeLevel(20f) },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) { Text("Fill 20%") }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = { vm.setSensorOk(!demoState.sensorOk) },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) {
+                                        Text(if (demoState.sensorOk) "Simulate Fault" else "Restore Sensor")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { vm.setConnected(!demoState.connected) },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) {
+                                        Text(if (demoState.connected) "Go Offline" else "Go Online")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Recent events
-        HfCard(Modifier.fillMaxWidth().animateContentSize().staggerIn(7)) {
-            Text("Recent events", color = HfColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-            Spacer(Modifier.height(8.dp))
-            val events = s.events.take(5)
-            if (events.isEmpty()) {
-                Text("No events yet", color = HfColors.TextMuted, fontSize = 13.sp)
-            }
-            events.forEach { e ->
-                val c = when (e.severity) {
-                    Severity.CRITICAL -> HfColors.Danger
-                    Severity.WARNING -> HfColors.Warning
-                    Severity.INFO -> HfColors.Aqua
-                }
-                Row(Modifier.padding(vertical = 6.dp)) {
-                    Box(Modifier.padding(top = 6.dp).size(8.dp).clip(CircleShape).background(c))
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text(e.title, color = HfColors.TextPrimary, fontSize = 14.sp)
-                        Text(
-                            "${timeFmt.format(Date(e.timeMs))} · ${e.code}",
-                            color = HfColors.TextMuted, fontSize = 11.sp
-                        )
-                    }
-                }
-            }
-        }
-
-        // Simulator
-        HfCard(Modifier.fillMaxWidth().staggerIn(8)) {
-            Text("Simulator", color = HfColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-            Text(
-                "Test safety behaviour without hardware. This card goes away in Phase 2.",
-                color = HfColors.TextMuted, fontSize = 12.sp
-            )
-            Spacer(Modifier.height(8.dp))
-            SwitchRow("Source tank empty", s.sourceTankEmpty) { vm.setSourceEmpty(it) }
-            SwitchRow("Level sensor fault", !s.sensorOk) { vm.setSensorOk(!it) }
-            SwitchRow("Device offline", !s.connected) { vm.setConnected(!it) }
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = { vm.nudgeLevel(-20f) }, modifier = Modifier.weight(1f)) {
-                    Text("Drain 20%", color = HfColors.Aqua)
-                }
-                OutlinedButton(onClick = { vm.nudgeLevel(20f) }, modifier = Modifier.weight(1f)) {
-                    Text("Fill 20%", color = HfColors.Aqua)
-                }
-            }
-        }
-
         Spacer(Modifier.height(8.dp))
-        }
     }
 }
 
 @Composable
-private fun HardwareDashboardCard(
-    cloudState: CloudState,
-    devices: List<CloudDevice>,
-    selectedDeviceId: String?,
-    status: HardwareStatus?,
-    onSelect: (String) -> Unit
+private fun DashboardQuickActionsRow(
+    alertCount: Int,
+    onOpenPump: () -> Unit,
+    onOpenTank: () -> Unit,
+    onAlerts: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val now by produceState(initialValue = System.currentTimeMillis()) {
-        while (true) { delay(1000); value = System.currentTimeMillis() }
-    }
-    val selected = devices.firstOrNull { it.id == selectedDeviceId }
-    val ageMs = status?.updatedAtMs?.let { (now - it).coerceAtLeast(0) }
-    val online = ageMs != null && ageMs < 20_000 && cloudState == CloudState.CONNECTED
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        HfCard(Modifier.fillMaxWidth()) {
-            Text(if (selected?.deviceKind == "VIRTUAL") "VIRTUAL DEVICE — SIMULATED HARDWARE" else "REAL HARDWARE", color = if (selected?.deviceKind == "VIRTUAL") HfColors.Warning else HfColors.Aqua, fontWeight = FontWeight.Bold)
-            Text(when {
-                cloudState == CloudState.OFFLINE -> "Cloud offline · showing last confirmed hardware data"
-                cloudState == CloudState.SYNC_FAILED -> "Backend/Firestore unavailable · last data may be stale"
-                selected == null -> "No paired hardware device selected"
-                online -> "${selected.name} · online · updated ${ageText(ageMs ?: 0)}"
-                else -> "${selected.name} · offline / stale · last seen ${ageMs?.let(::ageText) ?: "never"}"
-            }, color = if (online) HfColors.Success else HfColors.Warning)
-            if (devices.isEmpty()) Text("Add a device in Settings. Demo Mode values are kept local and never uploaded as hardware.", color = HfColors.TextMuted)
-            devices.filterNot { it.revoked }.forEach { device ->
-                FilterChip(selectedDeviceId == device.id, { onSelect(device.id) }, label = { Text(if (device.deviceKind == "VIRTUAL") "Virtual · ${device.name}" else device.name) })
-            }
-        }
-        if (status != null) {
-            HfCard(Modifier.fillMaxWidth()) {
-                Text(status.levelPct?.let { "${"%.1f".format(it)}%" } ?: "Level unavailable", color = HfColors.TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                Text("Measured distance ${status.distanceCm?.let { "%.1f cm".format(it) } ?: "unavailable"} · volume ${status.volumeLitres?.let { "%.1f L".format(it) } ?: "not configured"}", color = HfColors.TextMuted)
-                Text("Sensor ${status.ultrasonicStatus ?: "unknown"} · overflow ${status.overflowFloatState ?: "unknown"} · source ${status.sourceLowFloatState ?: "unknown"}", color = HfColors.TextMuted)
-                Text("Mode ${status.pumpMode ?: "unknown"} · relay output ${status.relayOutputState ?: "unknown"}", color = HfColors.TextPrimary)
-                Text(if (selected?.deviceKind == "VIRTUAL") "Simulated relay only · no physical motor is connected" else if (status.pumpStatus == "UNKNOWN") "Motor operation unverified (no current/flow sensor)" else "Pump status ${status.pumpStatus ?: "unknown"}", color = HfColors.Warning)
-                if (status.faultCodes.isNotEmpty()) Text("Safety shutdown/fault: ${status.faultCodes.joinToString()}", color = HfColors.Danger)
-                Text("Firmware ${status.firmwareVersion ?: "unknown"} · Wi-Fi ${status.wifiRssi?.let { "$it dBm" } ?: "unknown"}", color = HfColors.TextMuted, fontSize = 12.sp)
-            }
-        } else if (selected != null) {
-            HfCard(Modifier.fillMaxWidth()) { Text(if (selected.deviceKind == "VIRTUAL") "Waiting for the authenticated virtual-device status document." else "Waiting for an authenticated hardware status document. No simulated reading is shown.", color = HfColors.TextMuted) }
-        }
-    }
-}
-
-/** Has its own clock so the rest of Home doesn't recompose every second. */
-@Composable
-private fun ConnectionCard(s: DeviceState, timeFmt: SimpleDateFormat, modifier: Modifier) {
-    val now by produceState(initialValue = System.currentTimeMillis()) {
-        while (true) { delay(1000); value = System.currentTimeMillis() }
-    }
-    HfCard(modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            PulseDot(if (s.connected) HfColors.Success else HfColors.Danger, active = s.connected)
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    if (s.connected) "ESP8266 online" else "ESP8266 offline",
-                    color = HfColors.TextPrimary, fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    "Last update ${timeFmt.format(Date(s.lastUpdateMs))} · ${ageText(now - s.lastUpdateMs)}",
-                    color = HfColors.TextMuted, fontSize = 12.sp
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatTile(label: String, sub: String, modifier: Modifier, value: @Composable () -> Unit) {
-    HfCard(modifier) {
-        Text(label, color = HfColors.TextMuted, fontSize = 11.sp, letterSpacing = 1.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(6.dp))
-        value()
-        Text(sub, color = HfColors.TextMuted, fontSize = 12.sp)
-    }
-}
-
-@Composable
-private fun NumberWithUnit(value: Float, decimals: Int, unit: String, color: Color) {
-    Row(verticalAlignment = Alignment.Bottom) {
-        AnimatedNumber(value, decimals, color, 26.sp)
-        Spacer(Modifier.width(4.dp))
-        Text(unit, color = HfColors.TextMuted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp))
-    }
-}
-
-@Composable
-private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val colors = HyperFlowTheme.colors
     Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(label, color = HfColors.TextPrimary, fontSize = 15.sp)
-        Switch(
-            checked = checked, onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(
-                checkedTrackColor = HfColors.Aqua, checkedThumbColor = HfColors.Background
-            )
+        QuickActionCard(
+            label = "Pump Control",
+            icon = Icons.Outlined.PowerSettingsNew,
+            accentColor = colors.primary,
+            onClick = onOpenPump,
+            modifier = Modifier.weight(1f).testTag("quick_action_pump"),
+        )
+        QuickActionCard(
+            label = "Tank Setup",
+            icon = Icons.Outlined.Straighten,
+            accentColor = colors.secondary,
+            onClick = onOpenTank,
+            modifier = Modifier.weight(1f).testTag("quick_action_tank"),
+        )
+        QuickActionCard(
+            label = "Alerts",
+            icon = Icons.Outlined.Notifications,
+            accentColor = if (alertCount > 0) colors.danger else colors.warning,
+            badgeCount = alertCount,
+            onClick = onAlerts,
+            modifier = Modifier.weight(1f).testTag("quick_action_alerts"),
         )
     }
 }

@@ -1,13 +1,38 @@
 package com.hyper.flow.ui.dashboard
 
-import androidx.compose.animation.core.*
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -17,117 +42,411 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hyper.flow.device.DeviceState
 import com.hyper.flow.device.LevelBand
 import com.hyper.flow.ui.theme.HfColors
+import com.hyper.flow.ui.theme.HfSurfaceCard
+import com.hyper.flow.ui.theme.HyperFlowColorPalette
+import com.hyper.flow.ui.theme.HyperFlowTheme
+import com.hyper.flow.ui.theme.JetBrainsMonoFamily
 import kotlin.math.PI
 import kotlin.math.sin
-import com.hyper.flow.ui.dashboard.rememberAnimationsEnabled
 
 fun bandColor(s: DeviceState): Color = when {
     !s.sensorOk -> HfColors.TextMuted
-    s.overflowFloatTripped -> HfColors.Danger
+    s.levelPct <= s.config.criticalLowPct -> HfColors.Danger
     s.band == LevelBand.LOW -> HfColors.Warning
     s.band == LevelBand.HIGH -> HfColors.Blue
     else -> HfColors.Aqua
 }
 
 fun bandLabel(s: DeviceState): String = when {
-    !s.sensorOk -> "NO READING"
-    s.band == LevelBand.LOW -> "LOW"
-    s.band == LevelBand.HIGH -> "HIGH"
-    else -> "MEDIUM"
+    !s.sensorOk -> "Sensor Error"
+    s.levelPct <= s.config.criticalLowPct -> "Critical Low"
+    s.band == LevelBand.LOW -> "Low Water"
+    s.band == LevelBand.HIGH -> "Tank Full"
+    else -> "Optimal"
+}
+
+fun levelAccentColor(
+    levelPct: Float?,
+    sensorOk: Boolean,
+    lowWarnPct: Int,
+    criticalLowPct: Int,
+    highWarnPct: Int,
+    colors: HyperFlowColorPalette,
+): Color = when {
+    !sensorOk || levelPct == null || !levelPct.isFinite() -> colors.textMuted
+    levelPct <= criticalLowPct -> colors.danger
+    levelPct <= lowWarnPct -> colors.warning
+    levelPct >= highWarnPct -> colors.secondary
+    else -> colors.primary
+}
+
+fun levelBandText(
+    levelPct: Float?,
+    sensorOk: Boolean,
+    lowWarnPct: Int,
+    criticalLowPct: Int,
+    highWarnPct: Int,
+): String = when {
+    !sensorOk -> "Sensor Error"
+    levelPct == null || !levelPct.isFinite() -> "No Reading"
+    levelPct <= criticalLowPct -> "Critical Low"
+    levelPct <= lowWarnPct -> "Low Water"
+    levelPct >= highWarnPct -> "Tank Full"
+    else -> "Optimal"
 }
 
 @Composable
 fun HfCard(
     modifier: Modifier = Modifier.fillMaxWidth(),
-    content: @Composable ColumnScope.() -> Unit
+    content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(
-        modifier.clip(RoundedCornerShape(20.dp)).background(HfColors.Surface).padding(16.dp),
-        content = content
-    )
+    HfSurfaceCard(modifier = modifier, content = content)
 }
 
 @Composable
 fun StatusChip(text: String, color: Color) {
     Text(
-        text, color = color, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+        text = text,
+        color = color,
+        style = MaterialTheme.typography.labelMedium,
         modifier = Modifier
             .clip(RoundedCornerShape(50))
-            .background(color.copy(alpha = 0.15f))
-            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .background(color.copy(alpha = 0.14f))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
     )
 }
 
 @Composable
 fun StatusRow(label: String, value: String, color: Color) {
+    val colors = HyperFlowTheme.colors
     Row(
         Modifier.fillMaxWidth().padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, color = HfColors.TextPrimary, fontSize = 15.sp)
+        Text(label, color = colors.textPrimary, style = MaterialTheme.typography.bodyLarge)
         StatusChip(value, color)
     }
 }
 
 @Composable
-fun Metric(label: String, value: String) {
-    Column {
-        Text(label, color = HfColors.TextMuted, fontSize = 12.sp)
-        Text(value, color = HfColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+fun Metric(label: String, value: String, emphasis: Boolean = false) {
+    val colors = HyperFlowTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, color = colors.textMuted, style = MaterialTheme.typography.labelSmall)
+        Text(
+            text = value,
+            color = if (emphasis) colors.primary else colors.textPrimary,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.Bold,
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
+/**
+ * Commercial-grade animated rectangular water tank visualization with dual-layer wave motion,
+ * dashed Pump ON / Pump OFF threshold markers, glass highlight, and crisp center readout.
+ */
 @Composable
-fun TankGauge(level: Float, color: Color, modifier: Modifier = Modifier, markers: List<Int> = listOf(25, 50, 75)) {
+fun RectangularTankVisual(
+    levelPct: Float?,
+    sensorOk: Boolean,
+    accentColor: Color,
+    pumpOnPct: Int,
+    pumpOffPct: Int,
+    isFilling: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = HyperFlowTheme.colors
     val animationsEnabled = rememberAnimationsEnabled()
-    val phase = if (animationsEnabled) rememberInfiniteTransition(label = "wave").animateFloat(
-        0f, (2 * PI).toFloat(),
-        infiniteRepeatable(tween(1800, easing = LinearEasing)), label = "phase"
-    ) else null
-    val animated by animateFloatAsState(level.coerceIn(0f, 1f), if (animationsEnabled) tween(900) else snap(), label = "level")
-    val tankColor = HfColors.Track
-    val markerColor = HfColors.TextPrimary.copy(alpha = 0.25f)
+    val validLevel = if (sensorOk && levelPct != null && levelPct.isFinite()) {
+        (levelPct / 100f).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
 
-    Canvas(modifier) {
-        val w = size.width
-        val h = size.height
-        val tank = Path().apply { addRoundRect(RoundRect(0f, 0f, w, h, CornerRadius(w * 0.14f))) }
-        val top = h * (1f - animated)
-        val amp = h * 0.012f
-        val wave = Path().apply {
-            moveTo(0f, top)
-            var x = 0f
-            while (x <= w) {
-                lineTo(x, top + sin(x / w * 2 * PI.toFloat() + (phase?.value ?: 0f)) * amp)
-                x += 4f
-            }
-            lineTo(w, h)
-            lineTo(0f, h)
-            close()
-        }
+    val animatedLevel by animateFloatAsState(
+        targetValue = validLevel,
+        animationSpec = if (animationsEnabled) tween(800, easing = FastOutSlowInEasing) else snap(),
+        label = "tank_fill_level",
+    )
 
-        drawPath(tank, tankColor)
-        clipPath(tank) {
-            drawPath(
-                wave,
-                Brush.verticalGradient(
-                    listOf(color, color.copy(alpha = 0.55f)), startY = top, endY = h + 1f
+    val waveDuration = if (isFilling) 1500 else 2800
+    val phase = if (animationsEnabled && sensorOk && levelPct != null) {
+        rememberInfiniteTransition(label = "tank_wave").animateFloat(
+            initialValue = 0f,
+            targetValue = (2 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(tween(waveDuration, easing = LinearEasing)),
+            label = "tank_wave_phase",
+        )
+    } else {
+        null
+    }
+
+    val tankChamberBg = colors.track
+    val tankOutline = colors.border
+    val onMarkerColor = colors.warning
+    val offMarkerColor = colors.success
+    val glassHighlight = if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.45f)
+
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val inset = 3.dp.toPx()
+            val innerW = w - inset * 2
+            val innerH = h - inset * 2
+            val radius = 16.dp.toPx()
+
+            val tankPath = Path().apply {
+                addRoundRect(
+                    RoundRect(
+                        left = inset,
+                        top = inset,
+                        right = w - inset,
+                        bottom = h - inset,
+                        cornerRadius = CornerRadius(radius, radius),
+                    ),
                 )
+            }
+
+            // Chamber backdrop
+            drawPath(
+                path = tankPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        tankChamberBg.copy(alpha = 0.55f),
+                        tankChamberBg,
+                    ),
+                ),
             )
-            markers.forEach { pct ->
-                val y = h * (1f - pct / 100f)
-                drawLine(markerColor, Offset(w * 0.78f, y), Offset(w, y), strokeWidth = 3f)
+
+            clipPath(tankPath) {
+                if (animatedLevel > 0.002f) {
+                    val topY = inset + innerH * (1f - animatedLevel)
+                    val amp = if (animationsEnabled) {
+                        (if (isFilling) 5.dp else 3.dp).toPx() *
+                            (1f - kotlin.math.abs(animatedLevel - 0.5f) * 1.4f).coerceIn(0.25f, 1f)
+                    } else {
+                        0f
+                    }
+                    val p = phase?.value ?: 0f
+
+                    // Back depth wave
+                    val backWave = Path().apply {
+                        moveTo(inset, topY)
+                        var x = inset
+                        while (x <= w - inset + 4f) {
+                            val norm = (x - inset) / innerW
+                            val y = topY + sin(norm * 2f * PI.toFloat() - p * 0.85f + 1.4f) * (amp * 0.8f)
+                            lineTo(x, y)
+                            x += 4f
+                        }
+                        lineTo(w - inset, h - inset)
+                        lineTo(inset, h - inset)
+                        close()
+                    }
+                    drawPath(
+                        path = backWave,
+                        color = accentColor.copy(alpha = 0.30f),
+                    )
+
+                    // Foreground primary water body
+                    val frontWave = Path().apply {
+                        moveTo(inset, topY)
+                        var x = inset
+                        while (x <= w - inset + 4f) {
+                            val norm = (x - inset) / innerW
+                            val y = topY + sin(norm * 2f * PI.toFloat() + p) * amp
+                            lineTo(x, y)
+                            x += 4f
+                        }
+                        lineTo(w - inset, h - inset)
+                        lineTo(inset, h - inset)
+                        close()
+                    }
+                    drawPath(
+                        path = frontWave,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                accentColor.copy(alpha = 0.92f),
+                                colors.secondary.copy(alpha = 0.82f),
+                            ),
+                            startY = topY,
+                            endY = h - inset,
+                        ),
+                    )
+                }
+
+                // Threshold guide lines (Pump ON & Pump OFF)
+                val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                val onY = inset + innerH * (1f - pumpOnPct.coerceIn(0, 100) / 100f)
+                val offY = inset + innerH * (1f - pumpOffPct.coerceIn(0, 100) / 100f)
+
+                drawLine(
+                    color = onMarkerColor.copy(alpha = 0.72f),
+                    start = Offset(inset + 6.dp.toPx(), onY),
+                    end = Offset(w - inset - 6.dp.toPx(), onY),
+                    strokeWidth = 1.5.dp.toPx(),
+                    pathEffect = dash,
+                )
+                drawLine(
+                    color = offMarkerColor.copy(alpha = 0.72f),
+                    start = Offset(inset + 6.dp.toPx(), offY),
+                    end = Offset(w - inset - 6.dp.toPx(), offY),
+                    strokeWidth = 1.5.dp.toPx(),
+                    pathEffect = dash,
+                )
+
+                // Subtle vertical glass reflection
+                drawLine(
+                    color = glassHighlight,
+                    start = Offset(inset + innerW * 0.14f, inset + 14.dp.toPx()),
+                    end = Offset(inset + innerW * 0.14f, h - inset - 14.dp.toPx()),
+                    strokeWidth = 3.dp.toPx(),
+                )
+            }
+
+            // Crisp architectural border
+            drawPath(
+                path = tankPath,
+                color = if (sensorOk) accentColor.copy(alpha = 0.55f) else tankOutline,
+                style = Stroke(width = 2.dp.toPx()),
+            )
+        }
+
+        // High-contrast center percentage pill
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .background(
+                    if (colors.isDark) colors.background.copy(alpha = 0.68f)
+                    else colors.surface.copy(alpha = 0.86f),
+                )
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (sensorOk && levelPct != null && levelPct.isFinite()) {
+                AnimatedNumber(
+                    value = levelPct,
+                    decimals = 0,
+                    color = colors.textPrimary,
+                    fontSize = 28.sp,
+                    suffix = "%",
+                )
+            } else {
+                Text(
+                    text = "--%",
+                    color = colors.textMuted,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = JetBrainsMonoFamily,
+                )
             }
         }
-        drawPath(tank, color, style = Stroke(width = 4f))
+    }
+}
+
+/** Legacy alias preserved for smooth compatibility. */
+@Composable
+fun TankGauge(
+    level: Float,
+    color: Color,
+    modifier: Modifier = Modifier,
+    markers: List<Int> = listOf(25, 90),
+) {
+    RectangularTankVisual(
+        levelPct = level * 100f,
+        sensorOk = level.isFinite(),
+        accentColor = color,
+        pumpOnPct = markers.firstOrNull() ?: 25,
+        pumpOffPct = markers.getOrNull(1) ?: 90,
+        isFilling = false,
+        modifier = modifier,
+    )
+}
+
+/** Compact quick-action card with ripple, press scale, minimum touch target, and optional badge. */
+@Composable
+fun QuickActionCard(
+    label: String,
+    icon: ImageVector,
+    accentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    badgeCount: Int = 0,
+) {
+    val colors = HyperFlowTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        modifier = modifier.pressScale(interactionSource),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.border),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(contentAlignment = Alignment.TopEnd) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(accentColor.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = label,
+                        tint = accentColor,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                if (badgeCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(colors.danger),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (badgeCount > 9) "9+" else "$badgeCount",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+            Text(
+                text = label,
+                color = colors.textPrimary,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

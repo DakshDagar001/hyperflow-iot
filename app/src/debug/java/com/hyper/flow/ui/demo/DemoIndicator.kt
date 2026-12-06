@@ -1,19 +1,18 @@
 package com.hyper.flow.ui.demo
 
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import com.hyper.flow.ui.theme.HfColors
+import com.hyper.flow.ui.theme.HfDemoModeBanner
 
 @Composable
 fun DemoIndicator(enabled: Boolean, kind: DemoIndicatorKind, modifier: Modifier = Modifier) {
     if (!enabled) return
     val label = when (kind) {
-        DemoIndicatorKind.DASHBOARD -> "DEMO · SIMULATED DATA"
-        DemoIndicatorKind.PUMP -> "SIMULATED DATA"
-        DemoIndicatorKind.ALERTS -> "SIMULATED DATA · In-app notifications"
-        DemoIndicatorKind.TANK -> "DEMO MODE · simulated"
-        DemoIndicatorKind.HISTORY -> "SIMULATED DATA · Local history"
+        DemoIndicatorKind.DASHBOARD -> "Demonstration Data · UI Preview"
+        DemoIndicatorKind.PUMP -> "Demonstration Data · Simulated pump"
+        DemoIndicatorKind.ALERTS -> "Demonstration Data · Simulated alerts"
+        DemoIndicatorKind.TANK -> "Demonstration Data · Simulated level"
+        DemoIndicatorKind.HISTORY -> "Demonstration Data · Local preview"
     }
-    Text(label, color = HfColors.Warning, modifier = modifier)
+    HfDemoModeBanner(label = label, modifier = modifier)
 }

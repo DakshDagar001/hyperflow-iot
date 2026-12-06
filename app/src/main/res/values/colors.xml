@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="hyper_purple">#6554D9</color>
-    <color name="hyper_icon_background">#6554D9</color>
-    <color name="hyper_status_bar">#FFF4F2FF</color>
+    <color name="hyper_aqua">#FF22D3EE</color>
+    <color name="hyper_ocean">#FF0284C7</color>
+    <color name="hyper_marine_bg">#FF060E17</color>
+    <color name="hyper_icon_background">#FF0D1B2A</color>
 </resources>
