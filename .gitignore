@@ -30,3 +30,5 @@ releases/*.apk
 releases/*.aab
 **/.pio/
 **/.venv/
+**/__pycache__/
+*.py[cod]
