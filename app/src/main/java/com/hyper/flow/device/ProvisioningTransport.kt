@@ -246,10 +246,12 @@ fun parseEspPongLine(line: String): EspPongInfo? {
     if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null
     return runCatching {
         val json = JSONObject(trimmed)
-        if (json.optString("action") != "pong") return null
+        if (json.optString("action") != "pong" || !json.has("protocolVersion")) return null
+        val protocolVersion = json.optInt("protocolVersion", -1)
+        if (!supportsUsbProvisioningProtocol(protocolVersion)) return null
         EspPongInfo(
             firmwareVersion = json.optString("firmwareVersion").ifBlank { "Unknown" },
-            protocolVersion = json.optInt("protocolVersion", 1),
+            protocolVersion = protocolVersion,
             chipId = json.optString("chipId"),
             provisioned = json.optBoolean("provisioned", false),
             wifiState = WifiConnectionState.fromWire(json.optString("wifiState")),
@@ -567,6 +569,19 @@ private const val USB_PING_WAIT_NS = 1_400_000_000L
 private const val USB_ACK_TIMEOUT_NS = 15_000_000_000L
 private const val USB_STATUS_TIMEOUT_NS = 8_000_000_000L
 
+internal fun usbHandshakeFailureReason(
+    sawBootloader: Boolean,
+    sawOlderHyperFlowFirmware: Boolean,
+    totalRxBytes: Int,
+): String = when {
+    sawBootloader -> "ESP8266 booted into flash bootloader mode (GPIO0 LOW). Disconnect/reconnect the USB OTG cable (ensure the FLASH button is not held) and retry."
+    sawOlderHyperFlowFirmware -> "This ESP8266 is running an older HyperFlow firmware without the required USB provisioning protocol. Flash the latest HyperFlow ESP8266 firmware, then retry. No Wi-Fi or device credentials were sent."
+    totalRxBytes == 0 -> "No serial response arrived from the ESP8266. Check that HyperFlow firmware is installed, the board is powered, and the OTG cable supports data."
+    else -> "Serial data arrived, but the ESP8266 did not identify itself as HyperFlow protocol v1. Flash the latest HyperFlow ESP8266 firmware and retry. No credentials were sent."
+}
+
+internal fun supportsUsbProvisioningProtocol(version: Int?): Boolean = version == 1
+
 private fun safeUsbLog(message: String) {
     runCatching { Log.i(USB_LOG_TAG, message) }
 }
@@ -583,8 +598,9 @@ private suspend fun writeChunked(port: UsbSerialPort, payloadBytes: ByteArray) {
 }
 
 /**
- * Verifies the ESP8266 is actually powered, running HyperFlow firmware at 115200 baud, and not
- * held in ROM bootloader mode before transmitting sensitive credentials.
+ * Requires the current HyperFlow USB protocol handshake before transmitting sensitive
+ * credentials. A legacy boot banner only proves that some HyperFlow firmware is running; it
+ * does not prove that it understands the current provisioning command.
  */
 private suspend fun verifyEsp8266Responsive(port: UsbSerialPort, onStage: (String) -> Unit) {
     onStage("Verifying ESP8266 serial handshake")
@@ -592,8 +608,9 @@ private suspend fun verifyEsp8266Responsive(port: UsbSerialPort, onStage: (Strin
     val readBuf = ByteArray(256)
     var totalRxBytes = 0
     var sawBootloader = false
+    var sawOlderHyperFlowFirmware = false
 
-    // Drain boot output for a short window while watching for HyperFlow banner or bootloader notice.
+    // Drain boot output. A banner alone is not enough: old firmware may not understand USB setup.
     val drainUntil = System.nanoTime() + 400_000_000L
     while (System.nanoTime() < drainUntil) {
         currentCoroutineContext().ensureActive()
@@ -602,10 +619,12 @@ private suspend fun verifyEsp8266Responsive(port: UsbSerialPort, onStage: (Strin
         totalRxBytes += count
         for (line in framer.append(readBuf, count)) {
             when (classifyHandshakeLine(line)) {
-                EspHandshakeSignal.PONG_CONFIRMED, EspHandshakeSignal.LEGACY_FIRMWARE_CONFIRMED -> {
-                    safeUsbLog("ESP8266 banner verified during boot drain ($totalRxBytes bytes)")
+                EspHandshakeSignal.PONG_CONFIRMED -> {
+                    val pong = parseEspPongLine(line)
+                    safeUsbLog("ESP8266 pong received during boot drain: fw=${pong?.firmwareVersion} chip=${pong?.chipId}")
                     return
                 }
+                EspHandshakeSignal.LEGACY_FIRMWARE_CONFIRMED -> sawOlderHyperFlowFirmware = true
                 EspHandshakeSignal.BOOTLOADER_MODE -> sawBootloader = true
                 EspHandshakeSignal.NONE -> Unit
             }
@@ -633,8 +652,7 @@ private suspend fun verifyEsp8266Responsive(port: UsbSerialPort, onStage: (Strin
                         return
                     }
                     EspHandshakeSignal.LEGACY_FIRMWARE_CONFIRMED -> {
-                        safeUsbLog("ESP8266 HyperFlow firmware responded (legacy handshake)")
-                        return
+                        sawOlderHyperFlowFirmware = true
                     }
                     EspHandshakeSignal.BOOTLOADER_MODE -> sawBootloader = true
                     EspHandshakeSignal.NONE -> Unit
@@ -644,17 +662,7 @@ private suspend fun verifyEsp8266Responsive(port: UsbSerialPort, onStage: (Strin
     }
 
     safeUsbLog("ESP8266 handshake failed: rxBytes=$totalRxBytes bootloader=$sawBootloader")
-    when {
-        sawBootloader -> error(
-            "ESP8266 booted into flash bootloader mode (GPIO0 LOW). Disconnect/reconnect the USB OTG cable (ensure the FLASH button is not held) and retry.",
-        )
-        totalRxBytes == 0 -> error(
-            "CH340 serial port opened at 115200 baud, but 0 bytes were received from the ESP8266. Verify HyperFlow firmware is flashed onto the ESP8266, the board has steady power, and USB data/TX-RX lines are working.",
-        )
-        else -> error(
-            "CH340 received $totalRxBytes byte(s) of unrecognized serial data (no HyperFlow firmware response). Flash the latest HyperFlow ESP8266 firmware at 115200 baud and retry.",
-        )
-    }
+    error(usbHandshakeFailureReason(sawBootloader, sawOlderHyperFlowFirmware, totalRxBytes))
 }
 
 private suspend fun <T> withUsbSerialSession(

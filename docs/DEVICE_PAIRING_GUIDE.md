@@ -16,7 +16,7 @@ A new/unconfigured board has no current Wi-Fi to scan, so perform the initial co
 
 ## Android USB serial setup
 
-Select **USB cable**, connect the ESP8266 USB-UART adapter with a USB OTG cable, and approve Android's USB permission prompt. The app uses `usb-serial-for-android` drivers and attempts only devices the library recognizes (including compatible CH340/CP210x variants). USB Host support and chipset compatibility depend on the phone/adapter. If no driver is found or permission is denied, the app reports why.
+Select **USB cable**, connect the ESP8266 USB-UART adapter with a USB OTG cable, and approve Android's USB permission prompt. The latest HyperFlow ESP8266 firmware must already be flashed onto the board; the Android app configures Wi-Fi/device settings but does not install firmware. The app verifies the firmware's USB protocol v1 `pong` before sending any credentials, so an older firmware is rejected safely with an update instruction. See the firmware README for building/flashing the board. The app uses `usb-serial-for-android` drivers and attempts only devices the library recognizes (including compatible CH340/CP210x variants). USB Host support and chipset compatibility depend on the phone/adapter. If no driver is found or permission is denied, the app reports why.
 
 The Android app sends the same newline-delimited JSON `action: "provision"` command at 115200 baud as the Windows utility. Firmware confirms with `Provisioning saved`; that is only a local write acknowledgement. The app still waits for the server heartbeat and Firestore update.
 

@@ -310,4 +310,14 @@ class ProvisioningStateTest {
         assertEquals(EspHandshakeSignal.LEGACY_FIRMWARE_CONFIRMED, classifyHandshakeLine("Provisioning rejected: fields or calibration invalid"))
         assertEquals(EspHandshakeSignal.NONE, classifyHandshakeLine("random gibberish line"))
     }
+
+    @Test fun usbProvisioningRequiresCurrentProtocolPongBeforeSendingCredentials() {
+        assertTrue(supportsUsbProvisioningProtocol(1))
+        assertFalse(supportsUsbProvisioningProtocol(null))
+        assertFalse(supportsUsbProvisioningProtocol(0))
+        assertFalse(supportsUsbProvisioningProtocol(2))
+        assertTrue(usbHandshakeFailureReason(false, true, 24).contains("older HyperFlow firmware"))
+        assertTrue(usbHandshakeFailureReason(false, false, 0).contains("No serial response"))
+        assertTrue(usbHandshakeFailureReason(true, false, 24).contains("bootloader mode"))
+    }
 }

@@ -524,6 +524,11 @@ fun DeviceSetupScreen(
                                     color = colors.textPrimary,
                                     style = MaterialTheme.typography.bodySmall,
                                 )
+                                Text(
+                                    text = "The latest HyperFlow ESP8266 firmware must already be installed. This app configures the board over USB; it does not flash firmware.",
+                                    color = colors.warning,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
                             }
 
                             Spacer(Modifier.height(10.dp))
