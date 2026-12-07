@@ -126,7 +126,7 @@ fun AlertsScreen(
     val hasLiveEspData = selectedDevice != null &&
         hardwareStatus != null &&
         cloudState == CloudState.CONNECTED &&
-        hardwareStatus?.updatedAtMs?.let { System.currentTimeMillis() - it < 60_000L } == true
+        hardwareStatus?.updatedAtMs?.let { System.currentTimeMillis() - it < 90_000L } == true
     val isDemo = demoState.simulated && !hasLiveEspData
     val isLoadingCloud = !isDemo && selectedDevice == null &&
         (cloudState == CloudState.CONNECTING || cloudState == CloudState.SYNCING)
@@ -153,10 +153,11 @@ fun AlertsScreen(
                 val st = hardwareStatus
                 if (st != null) {
                     if (st.ultrasonicStatus == "FAULT" || st.ultrasonicStatus == "MISSING") {
+                        val measuredHint = st.distanceCm?.let { "Measured ${it.toInt()} cm. " }.orEmpty()
                         add(
                             ActiveAlertItem(
-                                title = "Ultrasonic sensor error",
-                                detail = "No valid water-level reading. Check sensor mounting and wiring.",
+                                title = "Ultrasonic sensor check",
+                                detail = "${measuredHint}Check TRIG/ECHO wiring and calibration.",
                                 critical = true,
                             ),
                         )

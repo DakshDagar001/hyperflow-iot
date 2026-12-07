@@ -22,8 +22,8 @@ class ProvisioningStateTest {
     @Test fun onlyFreshBackendHeartbeatsCountAsOnline() {
         val now = 100_000L
         assertFalse(isRecentHeartbeat(null, now))
-        assertTrue(isRecentHeartbeat(now - 20_000L, now))
-        assertFalse(isRecentHeartbeat(now - 20_001L, now))
+        assertTrue(isRecentHeartbeat(now - 45_000L, now))
+        assertFalse(isRecentHeartbeat(now - 45_001L, now))
         assertFalse(isRecentHeartbeat(now + 1L, now))
     }
 
@@ -31,7 +31,7 @@ class ProvisioningStateTest {
         val now = 100_000L
         assertTrue(isFreshHardwareHeartbeat("HARDWARE", now - 2_000L, now - 3_000L, now))
         assertFalse(isFreshHardwareHeartbeat("SIMULATED", now - 2_000L, now - 3_000L, now))
-        assertFalse(isFreshHardwareHeartbeat("HARDWARE", now - 20_001L, now - 30_000L, now))
+        assertFalse(isFreshHardwareHeartbeat("HARDWARE", now - 45_001L, now - 50_000L, now))
         assertFalse(isFreshHardwareHeartbeat("HARDWARE", now - 5_000L, now, now))
         assertFalse(isFreshHardwareHeartbeat(null, null, now, now))
     }
@@ -221,7 +221,7 @@ class ProvisioningStateTest {
         )
         assertEquals(
             WifiConnectionState.RECONNECTING,
-            resolveDeviceWifiState(true, false, now - 45_000L, now, CloudState.CONNECTED),
+            resolveDeviceWifiState(true, false, now - 46_000L, now, CloudState.CONNECTED),
         )
         assertEquals(
             WifiConnectionState.AUTH_FAILED,
@@ -471,25 +471,31 @@ class ProvisioningStateTest {
     }
 
     @Test fun debugLogsRedactWifiAndDeviceCredentials() {
-        HyperFlowDebugLog.clear()
-        HyperFlowDebugLog.add(
-            "test",
-            "ssid=HomeNet password=wifi-secret deviceToken=device-secret setupSecret=setup-secret token=bearer-secret",
-        )
-        val assignmentLog = HyperFlowDebugLog.lines.value.joinToString("\n")
-        assertTrue(assignmentLog.contains("<redacted>"))
-        assertFalse(assignmentLog.contains("HomeNet"))
-        assertFalse(assignmentLog.contains("wifi-secret"))
-        assertFalse(assignmentLog.contains("device-secret"))
-        assertFalse(assignmentLog.contains("setup-secret"))
-        assertFalse(assignmentLog.contains("bearer-secret"))
+        val rawAssignment =
+            "ssid=HomeNet password=wifi-secret deviceToken=device-secret setupSecret=setup-secret token=bearer-secret"
+        val redactedAssignment = HyperFlowDebugLog.redact(rawAssignment)
+        assertTrue(redactedAssignment.contains("<redacted>"))
+        assertFalse(redactedAssignment.contains("HomeNet"))
+        assertFalse(redactedAssignment.contains("wifi-secret"))
+        assertFalse(redactedAssignment.contains("device-secret"))
+        assertFalse(redactedAssignment.contains("setup-secret"))
+        assertFalse(redactedAssignment.contains("bearer-secret"))
+
+        val rawJson = """{"ssid":"HomeNet","password":"wifi-secret","deviceToken":"device-secret"}"""
+        val redactedJson = HyperFlowDebugLog.redact(rawJson)
+        assertFalse(redactedJson.contains("HomeNet"))
+        assertFalse(redactedJson.contains("wifi-secret"))
+        assertFalse(redactedJson.contains("device-secret"))
 
         HyperFlowDebugLog.clear()
-        HyperFlowDebugLog.add("test", """{"ssid":"HomeNet","password":"wifi-secret","deviceToken":"device-secret"}""")
-        val jsonLog = HyperFlowDebugLog.lines.value.joinToString("\n")
-        assertFalse(jsonLog.contains("HomeNet"))
-        assertFalse(jsonLog.contains("wifi-secret"))
-        assertFalse(jsonLog.contains("device-secret"))
+        HyperFlowDebugLog.add("test", rawAssignment)
+        if (com.hyper.flow.BuildConfig.DEBUG) {
+            val stored = HyperFlowDebugLog.lines.value.joinToString("\n")
+            assertTrue(stored.contains("<redacted>"))
+            assertFalse(stored.contains("wifi-secret"))
+        } else {
+            assertTrue(HyperFlowDebugLog.lines.value.isEmpty())
+        }
         HyperFlowDebugLog.clear()
     }
 }

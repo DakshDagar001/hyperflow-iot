@@ -60,9 +60,9 @@ import java.util.UUID
 
 private const val PAIRING_PREFS = "hyperflow_pairing"
 private const val PENDING_KEY_PREF = "pending_key"
-private const val HEARTBEAT_TIMEOUT_MS = 20_000L
+private const val HEARTBEAT_TIMEOUT_MS = com.hyper.flow.device.DEFAULT_HEARTBEAT_TIMEOUT_MS
 private const val HEARTBEAT_WAIT_WINDOW_MS = 120_000L
-private const val STATUS_POLL_INTERVAL_TICKS = 8
+private const val STATUS_POLL_INTERVAL_TICKS = 4
 
 data class DeviceProvisioningUiState(
     val mode: SetupMode = SetupMode.SAME_WIFI,

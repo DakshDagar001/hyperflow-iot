@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Cleartext is used only by the short, button-authorized local ESP pairing API. -->
+    <!-- Android <domain-config> does not accept wildcard RFC1918 subnets (e.g. 192.168.x.x).
+         Local ESP8266 LAN/hotspot pairing uses HTTP on dynamic local IPs; BackendApiClient
+         separately enforces HTTPS for all cloud traffic. -->
     <base-config cleartextTrafficPermitted="true" />
 </network-security-config>

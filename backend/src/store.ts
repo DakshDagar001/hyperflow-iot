@@ -133,7 +133,9 @@ export class FirestoreStore implements Store {
       const latest: Record<string, unknown> = { ...data, updatedAt: FieldValue.serverTimestamp(), dataSource };
       if (data.ultrasonicStatus !== 'OK') {
         latest.levelPct = FieldValue.delete();
-        latest.waterDistanceCm = FieldValue.delete();
+        if (data.waterDistanceCm === undefined) {
+          latest.waterDistanceCm = FieldValue.delete();
+        }
         latest.tankVolumeLitres = FieldValue.delete();
       }
       tx.set(ref, latest, { merge: true });

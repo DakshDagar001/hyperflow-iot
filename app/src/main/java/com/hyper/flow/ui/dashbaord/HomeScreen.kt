@@ -250,25 +250,26 @@ private fun buildHardwareSnapshot(
     nowMs: Long,
 ): DashboardSnapshot {
     val ageMs = status?.updatedAtMs?.let { (nowMs - it).coerceAtLeast(0L) }
-    val online = ageMs != null && ageMs < 20_000L && cloudState == CloudState.CONNECTED
+    val online = ageMs != null && ageMs < com.hyper.flow.device.DEFAULT_HEARTBEAT_TIMEOUT_MS && cloudState == CloudState.CONNECTED
     val sensorOk = status?.ultrasonicStatus == "OK"
     val measuredDistanceCm = status?.distanceCm?.toFloat()
+    val reportedPct = if (sensorOk) status?.levelPct?.toFloat()?.takeIf { it.isFinite() }?.coerceIn(0f, 100f) else null
     val waterHeightCm: Float? = if (sensorOk) {
-        if (measuredDistanceCm != null && measuredDistanceCm <= cfg.calibrationEmptyCm + 5f) {
-            TankCalculations.waterHeightFromSensorCm(
-                sensorDistanceCm = measuredDistanceCm,
-                emptyReferenceCm = cfg.calibrationEmptyCm,
-                tankHeightCm = cfg.heightCm,
-            )
-        } else {
-            status?.levelPct?.toFloat()?.let { pct ->
-                (cfg.heightCm * pct.coerceIn(0f, 100f) / 100f)
+        when {
+            reportedPct != null && cfg.heightCm > 0f -> (cfg.heightCm * reportedPct / 100f).coerceIn(0f, cfg.heightCm)
+            measuredDistanceCm != null && measuredDistanceCm <= cfg.calibrationEmptyCm + 5f -> {
+                TankCalculations.waterHeightFromSensorCm(
+                    sensorDistanceCm = measuredDistanceCm,
+                    emptyReferenceCm = cfg.calibrationEmptyCm,
+                    tankHeightCm = cfg.heightCm,
+                )
             }
+            else -> null
         }
     } else {
         null
     }
-    val levelPct = waterHeightCm?.let { TankCalculations.percentage(it, cfg.heightCm) }
+    val levelPct = reportedPct ?: waterHeightCm?.let { TankCalculations.percentage(it, cfg.heightCm) }
     val calculatedCap = TankCalculations.capacityLitres(cfg) ?: cfg.capacityLitres
     val currentL = waterHeightCm?.let { TankCalculations.volumeLitres(cfg, it) }
         ?: status?.volumeLitres?.toFloat()
@@ -281,8 +282,7 @@ private fun buildHardwareSnapshot(
     val importantFaults = faults.filterNot {
         it in setOf("FLOAT_SWITCHES_NOT_INSTALLED", "FLOAT_POLARITY_UNVERIFIED", "RELAY_CONFIG_UNVERIFIED", "TIME_NOT_SYNCED")
     }
-    val pumpMalfunction = importantFaults.any { it.contains("PUMP", ignoreCase = true) || it.contains("RUNTIME", ignoreCase = true) } ||
-        status?.safetyState == "FAULT"
+    val pumpMalfunction = importantFaults.any { it.contains("PUMP", ignoreCase = true) || it.contains("RUNTIME", ignoreCase = true) }
 
     val alertTitle: String?
     val alertDetail: String?
@@ -294,8 +294,12 @@ private fun buildHardwareSnapshot(
             alertCritical = true
         }
         status != null && !sensorOk -> {
-            alertTitle = "Ultrasonic sensor error"
-            alertDetail = "No valid water-level reading. Check TRIG/ECHO wiring and calibration."
+            alertTitle = "Ultrasonic sensor check"
+            alertDetail = if (measuredDistanceCm != null) {
+                "Sensor reads ${measuredDistanceCm.roundToInt()} cm (calibration ${cfg.calibrationFullCm.roundToInt()}–${cfg.calibrationEmptyCm.roundToInt()} cm)."
+            } else {
+                "No valid water-level reading. Check TRIG/ECHO wiring and calibration."
+            }
             alertCritical = true
         }
         !online -> {
@@ -403,7 +407,7 @@ fun HomeScreen(
     val hasLiveEspData = selectedDevice != null &&
         hardwareStatus != null &&
         cloudState == CloudState.CONNECTED &&
-        hardwareStatus?.updatedAtMs?.let { nowMs - it < 60_000L } == true
+        hardwareStatus?.updatedAtMs?.let { nowMs - it < 90_000L } == true
 
     // Never display simulated readings when real ESP8266 data is available
     val snapshot: DashboardSnapshot? = when {
@@ -422,9 +426,10 @@ fun HomeScreen(
     var wasOnlineBanner by remember { mutableStateOf(false) }
 
     LaunchedEffect(snapshot?.online, snapshot?.deviceLabel) {
-        val isOnlineNow = snapshot?.online == true
-        if (isOnlineNow && !wasOnlineBanner && snapshot != null) {
-            connectedBanner = "${snapshot.deviceLabel} Connected"
+        val current = snapshot
+        val isOnlineNow = current?.online == true
+        if (isOnlineNow && !wasOnlineBanner) {
+            connectedBanner = "${current.deviceLabel} Connected"
             kotlinx.coroutines.delay(2600)
             connectedBanner = null
         }
@@ -840,7 +845,7 @@ fun HomeScreen(
                     HfMetricTile(
                         label = "ULTRASONIC",
                         value = if (snapshot.sensorOk) "OK" else "FAULT",
-                        subtitle = if (snapshot.sensorOk) {
+                        subtitle = if (snapshot.sensorDistanceCm != null) {
                             "Dist ${formatLength(snapshot.sensorDistanceCm, snapshot.units)}"
                         } else {
                             "Sensor check needed"

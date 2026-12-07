@@ -23,11 +23,13 @@ object HyperFlowDebugLog {
     private val mutableLines = MutableStateFlow<List<String>>(emptyList())
     val lines = mutableLines.asStateFlow()
 
+    internal fun redact(message: String): String = message
+        .replace(jsonSecret, "$1\"<redacted>\"")
+        .replace(assignmentSecret, "$1$2<redacted>")
+
     fun add(area: String, message: String) {
         if (!BuildConfig.DEBUG) return
-        val safeMessage = message
-            .replace(jsonSecret, "$1\"<redacted>\"")
-            .replace(assignmentSecret, "$1$2<redacted>")
+        val safeMessage = redact(message)
         val entry = synchronized(lock) {
             "${formatter.format(Date())} [$area] $safeMessage".also { line ->
                 mutableLines.value = (mutableLines.value + line).takeLast(MAX_LINES)

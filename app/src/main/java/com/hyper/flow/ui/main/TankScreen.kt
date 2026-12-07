@@ -207,17 +207,18 @@ fun TankScreen(
     val previewCapacityL = TankCalculations.capacityLitres(draftConfig)
     val liveWaterHeightCm: Float? = when {
         hasLiveEspData && status?.ultrasonicStatus == "OK" -> {
+            val reportedPct = status?.levelPct?.toFloat()?.takeIf { it.isFinite() }?.coerceIn(0f, 100f)
             val rawDistance = status?.distanceCm?.toFloat()
-            if (rawDistance != null && rawDistance <= draftConfig.calibrationEmptyCm + 5f) {
-                TankCalculations.waterHeightFromSensorCm(
-                    sensorDistanceCm = rawDistance,
-                    emptyReferenceCm = draftConfig.calibrationEmptyCm,
-                    tankHeightCm = draftConfig.heightCm,
-                )
-            } else {
-                status?.levelPct?.toFloat()?.let { pct ->
-                    (draftConfig.heightCm * pct.coerceIn(0f, 100f) / 100f)
-                }
+            when {
+                reportedPct != null && draftConfig.heightCm > 0f ->
+                    (draftConfig.heightCm * reportedPct / 100f).coerceIn(0f, draftConfig.heightCm)
+                rawDistance != null && rawDistance <= draftConfig.calibrationEmptyCm + 5f ->
+                    TankCalculations.waterHeightFromSensorCm(
+                        sensorDistanceCm = rawDistance,
+                        emptyReferenceCm = draftConfig.calibrationEmptyCm,
+                        tankHeightCm = draftConfig.heightCm,
+                    )
+                else -> null
             }
         }
         usingDemo && demo.sensorOk && demo.levelPct.isFinite() -> {
@@ -229,8 +230,11 @@ fun TankScreen(
         }
         else -> null
     }
-    val liveLevelPct: Float? = liveWaterHeightCm?.let { h ->
-        TankCalculations.percentage(h, draftConfig.heightCm)
+    val liveLevelPct: Float? = if (hasLiveEspData && status?.ultrasonicStatus == "OK") {
+        status?.levelPct?.toFloat()?.takeIf { it.isFinite() }?.coerceIn(0f, 100f)
+            ?: liveWaterHeightCm?.let { h -> TankCalculations.percentage(h, draftConfig.heightCm) }
+    } else {
+        liveWaterHeightCm?.let { h -> TankCalculations.percentage(h, draftConfig.heightCm) }
     }
     val currentVolumeL: Float? = liveWaterHeightCm?.let { h ->
         TankCalculations.volumeLitres(draftConfig, h)
@@ -667,7 +671,11 @@ fun TankScreen(
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    text = "${if (selectedShape == TankShape.CYLINDRICAL) "Cylindrical" else "Rectangular"} tank configuration saved",
+                    text = if (!usingDemo && selectedDevice != null) {
+                        "${if (selectedShape == TankShape.CYLINDRICAL) "Cylindrical" else "Rectangular"} tank setup saved · update queued for ESP8266"
+                    } else {
+                        "${if (selectedShape == TankShape.CYLINDRICAL) "Cylindrical" else "Rectangular"} tank configuration saved"
+                    },
                     color = colors.success,
                     style = MaterialTheme.typography.bodySmall,
                 )

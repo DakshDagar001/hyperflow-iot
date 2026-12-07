@@ -3,16 +3,73 @@
 #include <ESP8266HTTPClient.h>
 #include <ESP8266WiFi.h>
 #include <WiFiClientSecureBearSSL.h>
+#include <sys/time.h>
 #include <time.h>
 
 namespace {
 constexpr char API_HOST[] = "hyperflow-backend-rsox.onrender.com";
 constexpr char API_ROOT[] = "https://hyperflow-backend-rsox.onrender.com";
-// Render cold starts + BearSSL TLS handshake on 80 MHz ESP8266 need > 1.5s.
-constexpr uint16_t REQUEST_TIMEOUT_MS = 8000;
-constexpr uint32_t DNS_TIMEOUT_MS = 4000;
-constexpr uint32_t NTP_FAST_CHECK_MS = 1000;
+// Render cold starts + BearSSL TLS handshake on 80 MHz ESP8266 need > 1.5s,
+// while BearSSL session resumption + cached DNS keeps normal calls under ~1s.
+constexpr uint16_t REQUEST_TIMEOUT_MS = 7000;
+constexpr uint32_t DNS_TIMEOUT_MS = 2500;
+constexpr uint32_t DNS_CACHE_TTL_MS = 300000;
+constexpr uint32_t NTP_FAST_CHECK_MS = 500;
 constexpr uint32_t NTP_SYNCED_CHECK_MS = 30000;
+constexpr uint32_t NTP_REKICK_MS = 8000;
+constexpr uint32_t HTTP_TIME_FALLBACK_AFTER_MS = 4000;
+constexpr uint32_t HTTP_TIME_FALLBACK_RETRY_MS = 12000;
+
+IPAddress cachedApiIp;
+bool cachedApiIpValid = false;
+uint32_t cachedApiIpAtMs = 0;
+bool trustAnchorsReady = false;
+BearSSL::X509List sharedTrustAnchors;
+BearSSL::Session sharedTlsSession;
+
+int64_t daysFromCivil(int y, unsigned m, unsigned d) {
+  y -= m <= 2;
+  const int era = (y >= 0 ? y : y - 399) / 400;
+  const unsigned yoe = static_cast<unsigned>(y - era * 400);
+  const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return static_cast<int64_t>(era) * 146097 + static_cast<int64_t>(doe) - 719468;
+}
+
+bool parseHttpDateToEpoch(const String& header, time_t& outEpoch) {
+  if (header.length() < 25) return false;
+  char monStr[4] = {};
+  int day = 0, year = 0, hour = 0, minute = 0, second = 0;
+  const int comma = header.indexOf(',');
+  const char* ptr = (comma >= 0) ? (header.c_str() + comma + 1) : header.c_str();
+  if (sscanf(ptr, " %d %3s %d %d:%d:%d", &day, monStr, &year, &hour, &minute, &second) != 6) {
+    return false;
+  }
+  static const char* kMonths[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+  int month = 0;
+  for (int i = 0; i < 12; ++i) {
+    if (strncmp(monStr, kMonths[i], 3) == 0) {
+      month = i + 1;
+      break;
+    }
+  }
+  if (month == 0 || year < 2023 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60) {
+    return false;
+  }
+  const int64_t days = daysFromCivil(year, static_cast<unsigned>(month), static_cast<unsigned>(day));
+  const int64_t epoch = days * 86400LL + static_cast<int64_t>(hour) * 3600LL +
+                        static_cast<int64_t>(minute) * 60LL + static_cast<int64_t>(second);
+  if (epoch <= 1'700'000'000LL) return false;
+  outEpoch = static_cast<time_t>(epoch);
+  return true;
+}
+
+void ensureTrustAnchors() {
+  if (!trustAnchorsReady) {
+    sharedTrustAnchors.append(GTS_ROOT_R4);
+    trustAnchorsReady = true;
+  }
+}
 
 void startWifiConnection(const DeviceConfig& config) {
   if (config.wifiPassword.length() > 0) {
@@ -20,6 +77,86 @@ void startWifiConnection(const DeviceConfig& config) {
   } else {
     WiFi.begin(config.wifiSsid.c_str());
   }
+}
+
+bool ensureApiDnsCached(char* sslErrBuf, size_t sslErrBufLen) {
+  const uint32_t now = millis();
+  if (cachedApiIpValid && static_cast<uint32_t>(now - cachedApiIpAtMs) < DNS_CACHE_TTL_MS) {
+    return true;
+  }
+  IPAddress resolvedIp;
+  if (!WiFi.hostByName(API_HOST, resolvedIp, DNS_TIMEOUT_MS)) {
+    cachedApiIpValid = false;
+    if (sslErrBuf != nullptr && sslErrBufLen > 0) {
+      snprintf(sslErrBuf, sslErrBufLen, "DNS lookup failed");
+    }
+    return false;
+  }
+  cachedApiIp = resolvedIp;
+  cachedApiIpValid = true;
+  cachedApiIpAtMs = now;
+  return true;
+}
+
+int executeHttpsOnce(
+    const DeviceConfig* config,
+    const String& path,
+    const String* postBody,
+    String* response,
+    bool collectDateHeader,
+    uint16_t rxBufSize,
+    int& sslErrCode,
+    char* sslErrBuf,
+    size_t sslErrBufLen) {
+  sslErrCode = 0;
+  if (sslErrBuf != nullptr && sslErrBufLen > 0) sslErrBuf[0] = '\0';
+  if (WiFi.status() != WL_CONNECTED) return -1;
+  if (!ensureApiDnsCached(sslErrBuf, sslErrBufLen)) return -1;
+
+  ensureTrustAnchors();
+  BearSSL::WiFiClientSecure client;
+  client.setTrustAnchors(&sharedTrustAnchors);
+  client.setSession(&sharedTlsSession);
+  const time_t nowEpoch = time(nullptr);
+  if (nowEpoch > 1'700'000'000) {
+    client.setX509Time(nowEpoch);
+  }
+  client.setBufferSizes(rxBufSize, 1024);
+  client.setTimeout(REQUEST_TIMEOUT_MS);
+
+  HTTPClient http;
+  http.setReuse(false);
+  http.setTimeout(REQUEST_TIMEOUT_MS);
+  if (!http.begin(client, path)) return -2;
+  if (collectDateHeader) {
+    static const char* kDateHeaders[] = {"Date"};
+    http.collectHeaders(kDateHeaders, 1);
+  }
+  http.addHeader("Accept", "application/json");
+  if (config != nullptr) {
+    http.addHeader("X-Device-ID", config->deviceId);
+    http.addHeader("X-Device-Token", config->deviceToken);
+  }
+  if (postBody != nullptr) {
+    http.addHeader("Content-Type", "application/json");
+  }
+
+  const int code = postBody != nullptr ? http.POST(*postBody) : http.GET();
+  if (collectDateHeader && code > 0 && time(nullptr) <= 1'700'000'000) {
+    time_t serverEpoch = 0;
+    if (parseHttpDateToEpoch(http.header("Date"), serverEpoch)) {
+      timeval tv{serverEpoch, 0};
+      settimeofday(&tv, nullptr);
+    }
+  }
+  if (code <= 0) {
+    sslErrCode = client.getLastSSLError(sslErrBuf, sslErrBufLen);
+    cachedApiIpValid = false;
+  } else if (response != nullptr) {
+    *response = http.getString();
+  }
+  http.end();
+  return code;
 }
 
 int runHttpsRequest(
@@ -30,50 +167,10 @@ int runHttpsRequest(
     int& sslErrCode,
     char* sslErrBuf,
     size_t sslErrBufLen) {
-  sslErrCode = 0;
-  if (sslErrBuf != nullptr && sslErrBufLen > 0) sslErrBuf[0] = '\0';
-  if (WiFi.status() != WL_CONNECTED) return -1;
-
-  // Prime lwIP DNS cache with a bounded timeout so unreachable DNS never blocks serial
-  // provisioning for 15 s inside WiFiClientSecure::connect(), while still passing the
-  // hostname URL to HTTPClient/BearSSL for SNI and X.509 hostname verification.
-  IPAddress resolvedIp;
-  if (!WiFi.hostByName(API_HOST, resolvedIp, DNS_TIMEOUT_MS)) {
-    if (sslErrBuf != nullptr && sslErrBufLen > 0) {
-      snprintf(sslErrBuf, sslErrBufLen, "DNS lookup failed");
-    }
-    return -1;
+  int code = executeHttpsOnce(&config, path, postBody, response, false, 4096, sslErrCode, sslErrBuf, sslErrBufLen);
+  if (code <= 0 && sslErrBuf != nullptr && strstr(sslErrBuf, "too large") != nullptr) {
+    code = executeHttpsOnce(&config, path, postBody, response, false, 8192, sslErrCode, sslErrBuf, sslErrBufLen);
   }
-
-  BearSSL::WiFiClientSecure client;
-  BearSSL::X509List trust(GTS_ROOT_R4);
-  client.setTrustAnchors(&trust);
-  const time_t nowEpoch = time(nullptr);
-  if (nowEpoch > 1'700'000'000) {
-    client.setX509Time(nowEpoch);
-  }
-  // Render/Cloudflare ignores TLS MFLN=2048 and sends a ~2.5 KB certificate chain record;
-  // 2048-byte RX buffer aborts every handshake with BR_ERR_TOO_LARGE.
-  client.setBufferSizes(8192, 1024);
-  client.setTimeout(REQUEST_TIMEOUT_MS);
-
-  HTTPClient http;
-  http.setTimeout(REQUEST_TIMEOUT_MS);
-  if (!http.begin(client, path)) return -2;
-  http.addHeader("Accept", "application/json");
-  http.addHeader("X-Device-ID", config.deviceId);
-  http.addHeader("X-Device-Token", config.deviceToken);
-  if (postBody != nullptr) {
-    http.addHeader("Content-Type", "application/json");
-  }
-
-  const int code = postBody != nullptr ? http.POST(*postBody) : http.GET();
-  if (code <= 0) {
-    sslErrCode = client.getLastSSLError(sslErrBuf, sslErrBufLen);
-  } else if (response != nullptr) {
-    *response = http.getString();
-  }
-  http.end();
   return code;
 }
 }  // namespace
@@ -103,6 +200,10 @@ void NetworkManager::begin(const DeviceConfig& config, bool keepProvisioningAp) 
   retryDelayMs_ = HyperFlow::WIFI_INITIAL_RETRY_MS;
   timeSynced_ = false;
   nextTimeCheckMs_ = 0;
+  wifiConnectedAtMs_ = 0;
+  lastNtpTriggerMs_ = 0;
+  lastHttpTimeFallbackMs_ = 0;
+  ntpTriggeredForLink_ = false;
   char bootIdBuf[20];
   snprintf(bootIdBuf, sizeof(bootIdBuf), "%06x-%08lx", ESP.getChipId(), static_cast<unsigned long>(micros()));
   bootId_ = bootIdBuf;
@@ -117,8 +218,13 @@ void NetworkManager::begin(const DeviceConfig& config, bool keepProvisioningAp) 
   startWifiConnection(config);
   // Give the initial Wi-Fi association + DHCP handshake a full window before any forced retry.
   nextWifiAttemptMs_ = millis() + HyperFlow::WIFI_INITIAL_RETRY_MS;
-  configTime(0, 0, "time.google.com", "time.cloudflare.com", "pool.ntp.org");
   Serial.printf("HyperFlow Wi-Fi: state=%s ssid=%s\n", HyperFlow::wifiStateCode(wifiState_), config.wifiSsid.c_str());
+}
+
+void NetworkManager::triggerTimeSync(uint32_t now) {
+  configTime(0, 0, "time.google.com", "time.cloudflare.com", "pool.ntp.org");
+  lastNtpTriggerMs_ = now;
+  ntpTriggeredForLink_ = true;
 }
 
 bool NetworkManager::connected() const { return WiFi.status() == WL_CONNECTED; }
@@ -133,14 +239,21 @@ void NetworkManager::updateWifi(uint32_t now, const DeviceConfig& config) {
   const wl_status_t raw = WiFi.status();
   const bool isConnected = raw == WL_CONNECTED;
   if (isConnected) {
-    if (wasEverConnected_ && !wasConnectedLastTick_) {
-      pendingReconnectEvent_ = true;
+    if (!wasConnectedLastTick_) {
+      if (wasEverConnected_) pendingReconnectEvent_ = true;
+      wifiConnectedAtMs_ = now;
+      cachedApiIpValid = false;
+      triggerTimeSync(now);
+    } else if (!ntpTriggeredForLink_) {
+      triggerTimeSync(now);
     }
     wasEverConnected_ = true;
     wasConnectedLastTick_ = true;
     retryDelayMs_ = HyperFlow::WIFI_INITIAL_RETRY_MS;
   } else {
     wasConnectedLastTick_ = false;
+    ntpTriggeredForLink_ = false;
+    wifiConnectedAtMs_ = 0;
   }
 
   const HyperFlow::WifiConnectionState nextState = HyperFlow::resolveWifiConnectionState(
@@ -168,6 +281,28 @@ void NetworkManager::updateWifi(uint32_t now, const DeviceConfig& config) {
 
   if (static_cast<int32_t>(now - nextTimeCheckMs_) >= 0) {
     timeSynced_ = time(nullptr) > 1'700'000'000;
+    if (isConnected && !timeSynced_) {
+      if (static_cast<uint32_t>(now - lastNtpTriggerMs_) >= NTP_REKICK_MS) {
+        triggerTimeSync(now);
+      }
+      if (Serial.available() == 0 &&
+          wifiConnectedAtMs_ != 0 &&
+          static_cast<uint32_t>(now - wifiConnectedAtMs_) >= HTTP_TIME_FALLBACK_AFTER_MS &&
+          (lastHttpTimeFallbackMs_ == 0 || static_cast<uint32_t>(now - lastHttpTimeFallbackMs_) >= HTTP_TIME_FALLBACK_RETRY_MS)) {
+        lastHttpTimeFallbackMs_ = now;
+        executeHttpsOnce(
+            nullptr,
+            String(API_ROOT) + "/v1/health",
+            nullptr,
+            nullptr,
+            true,
+            4096,
+            lastSslErrorCode_,
+            lastSslError_,
+            sizeof(lastSslError_));
+        timeSynced_ = time(nullptr) > 1'700'000'000;
+      }
+    }
     nextTimeCheckMs_ = now + (timeSynced_ ? NTP_SYNCED_CHECK_MS : NTP_FAST_CHECK_MS);
   }
 }
@@ -321,8 +456,15 @@ bool NetworkManager::syncConfig(DeviceConfig& config, DeviceState& state) {
   const int off = cfg["pumpOffPct"] | -1;
   const uint32_t maxRun = cfg["maxRuntimeSeconds"] | 0UL;
   const String mode = cfg["mode"] | "";
-  if (mode == "AUTO") state.mode = PumpMode::Auto;
-  else if (mode == "MANUAL") state.mode = PumpMode::Manual;
+  if (mode == "AUTO" || mode == "MANUAL") {
+    if (lastConfigMode_.length() == 0) {
+      lastConfigMode_ = mode;
+    } else if (mode != lastConfigMode_) {
+      lastConfigMode_ = mode;
+      if (mode == "AUTO") state.mode = PumpMode::Auto;
+      else if (mode == "MANUAL") state.mode = PumpMode::Manual;
+    }
+  }
 
   if (on >= 1 && on < off && off <= 99 && maxRun >= 60 && maxRun <= 86400) {
     const bool changed =

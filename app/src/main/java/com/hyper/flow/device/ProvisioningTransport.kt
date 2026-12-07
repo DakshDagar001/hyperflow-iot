@@ -260,7 +260,9 @@ internal fun classifyHandshakeLine(line: String): EspHandshakeSignal {
     return EspHandshakeSignal.NONE
 }
 
-fun isRecentHeartbeat(lastSeenMs: Long?, nowMs: Long, timeoutMs: Long = 20_000L): Boolean =
+const val DEFAULT_HEARTBEAT_TIMEOUT_MS = 45_000L
+
+fun isRecentHeartbeat(lastSeenMs: Long?, nowMs: Long, timeoutMs: Long = DEFAULT_HEARTBEAT_TIMEOUT_MS): Boolean =
     lastSeenMs != null && nowMs >= lastSeenMs && nowMs - lastSeenMs <= timeoutMs
 
 internal fun isCompositionScopeCancellation(error: Throwable): Boolean =
@@ -933,20 +935,21 @@ suspend fun requestUsbPermission(context: Context, device: UsbDevice): Boolean {
 }
 
 private const val USB_BAUD_RATE = 115_200
-private const val USB_BOOT_SETTLE_MS = 1_800L
-private const val USB_REOPEN_SETTLE_MS = 400L
+private const val USB_INITIAL_SETTLE_MS = 200L
+private const val USB_BOOT_SETTLE_MS = 650L
+private const val USB_REOPEN_SETTLE_MS = 250L
 private const val USB_RTS_RESET_PULSE_MS = 100L
 private const val USB_WRITE_TIMEOUT_MS = 2_000
 private const val USB_WRITE_CHUNK_BYTES = 64
 private const val USB_WRITE_CHUNK_PACING_MS = 12L
-// Firmware can be inside a bounded DNS/TLS request for several seconds while serial bytes queue.
-// Ping across a ~9 s pass first, then cleanly reopen USB (or pulse RTS if still silent) on 0 rxBytes.
-private const val USB_PING_ATTEMPTS = 6
-private const val USB_PING_WAIT_NS = 1_500_000_000L
-private const val USB_ACK_TIMEOUT_NS = 15_000_000_000L
+// Firmware prioritizes incoming serial bytes immediately; probe concisely (~3.7 s per pass),
+// then reopen USB or pulse non-bootloader RTS reset cleanly on 0 rxBytes.
+private const val USB_PING_ATTEMPTS = 4
+private const val USB_PING_WAIT_NS = 900_000_000L
+private const val USB_ACK_TIMEOUT_NS = 12_000_000_000L
 // USB commands may arrive while the firmware finishes a bounded HTTPS request.
-private const val USB_WIFI_UPDATE_ACK_TIMEOUT_NS = 45_000_000_000L
-private const val USB_STATUS_TIMEOUT_NS = 20_000_000_000L
+private const val USB_WIFI_UPDATE_ACK_TIMEOUT_NS = 30_000_000_000L
+private const val USB_STATUS_TIMEOUT_NS = 12_000_000_000L
 
 internal enum class UsbHandshakeRecoveryAction {
     REOPEN_SESSION,
@@ -1032,11 +1035,11 @@ private suspend fun attemptEsp8266Handshake(port: UsbSerialPort, onStage: (Strin
         return false
     }
 
-    // Drain boot output. A banner alone is not enough: old firmware may not understand USB setup.
-    val drainUntil = System.nanoTime() + 400_000_000L
+    // Drain any immediately queued boot/noise bytes before sending the first ping.
+    val drainUntil = System.nanoTime() + 120_000_000L
     while (System.nanoTime() < drainUntil) {
         currentCoroutineContext().ensureActive()
-        val count = port.read(readBuf, 80)
+        val count = port.read(readBuf, 50)
         if (count > 0 && processBytes(count)) {
             return HandshakeAttemptResult(true, sawBootloader, sawOlderHyperFlowFirmware, totalRxBytes)
         }
@@ -1241,7 +1244,7 @@ suspend fun provisionUsb(
     context = context,
     device = device,
     portIndex = portIndex,
-    settleMs = USB_BOOT_SETTLE_MS,
+    settleMs = USB_INITIAL_SETTLE_MS,
     requireHandshake = true,
     allowResetRecovery = true,
     onStage = onStage,
@@ -1285,7 +1288,7 @@ suspend fun updateWifiOverUsb(
             context = context,
             device = device,
             portIndex = portIndex,
-            settleMs = USB_BOOT_SETTLE_MS,
+            settleMs = USB_INITIAL_SETTLE_MS,
             requireHandshake = true,
             allowResetRecovery = true,
             onStage = onStage,
@@ -1374,8 +1377,9 @@ suspend fun queryEspWifiStatusOverUsb(
     context = context,
     device = device,
     portIndex = portIndex,
-    settleMs = USB_BOOT_SETTLE_MS,
+    settleMs = USB_INITIAL_SETTLE_MS,
     requireHandshake = true,
+    allowResetRecovery = true,
     onStage = onStage,
 ) { port ->
     onStage("Reading ESP8266 Wi-Fi status")

@@ -229,17 +229,14 @@ fun CylindricalTankVisual(
         label = "cyl_tank_fill_level",
     )
 
-    val waveDuration = if (isFilling) 1500 else 2800
-    val phase = if (animationsEnabled && sensorOk && levelPct != null) {
-        rememberInfiniteTransition(label = "cyl_tank_wave").animateFloat(
-            initialValue = 0f,
-            targetValue = (2 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(tween(waveDuration, easing = LinearEasing)),
-            label = "cyl_tank_wave_phase",
-        )
-    } else {
-        null
-    }
+    val waveDuration = if (isFilling) 1400 else 2400
+    val infiniteTransition = rememberInfiniteTransition(label = "cyl_tank_wave")
+    val phase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(tween(waveDuration, easing = LinearEasing)),
+        label = "cyl_tank_wave_phase",
+    )
 
     val tankChamberBg = colors.track
     val tankOutline = colors.border
@@ -298,12 +295,12 @@ fun CylindricalTankVisual(
                 if (animatedLevel > 0.002f) {
                     val waterY = bottomCenterY - bodyH * animatedLevel
                     val amp = if (animationsEnabled) {
-                        (if (isFilling) 4.dp else 2.5.dp).toPx() *
-                            (1f - kotlin.math.abs(animatedLevel - 0.5f) * 1.4f).coerceIn(0.25f, 1f)
+                        (if (isFilling) 7.dp else 4.5.dp).toPx() *
+                            (1f - kotlin.math.abs(animatedLevel - 0.5f) * 0.7f).coerceIn(0.6f, 1f)
                     } else {
                         0f
                     }
-                    val p = phase?.value ?: 0f
+                    val p = if (animationsEnabled) phase else 0f
 
                     // Back depth wave
                     val backWave = Path().apply {
@@ -311,7 +308,7 @@ fun CylindricalTankVisual(
                         var x = left
                         while (x <= right + 4f) {
                             val norm = (x - left) / cylW
-                            val y = waterY + sin(norm * 2f * PI.toFloat() - p * 0.85f + 1.4f) * (amp * 0.8f)
+                            val y = waterY + sin(norm * 2f * PI.toFloat() - p * 0.9f + 1.4f) * (amp * 0.85f)
                             lineTo(x, y)
                             x += 4f
                         }
@@ -319,7 +316,7 @@ fun CylindricalTankVisual(
                         lineTo(left, bottomCenterY + halfE)
                         close()
                     }
-                    drawPath(path = backWave, color = accentColor.copy(alpha = 0.28f))
+                    drawPath(path = backWave, color = accentColor.copy(alpha = 0.34f))
 
                     // Foreground water column
                     val frontWave = Path().apply {
@@ -327,7 +324,7 @@ fun CylindricalTankVisual(
                         var x = left
                         while (x <= right + 4f) {
                             val norm = (x - left) / cylW
-                            val y = waterY + sin(norm * 2f * PI.toFloat() + p) * amp
+                            val y = waterY + sin(norm * 2.2f * PI.toFloat() + p) * amp
                             lineTo(x, y)
                             x += 4f
                         }
@@ -339,17 +336,31 @@ fun CylindricalTankVisual(
                         path = frontWave,
                         brush = Brush.verticalGradient(
                             colors = listOf(
-                                accentColor.copy(alpha = 0.90f),
-                                colors.secondary.copy(alpha = 0.82f),
+                                accentColor.copy(alpha = 0.92f),
+                                colors.secondary.copy(alpha = 0.84f),
                             ),
                             startY = waterY,
                             endY = bottomCenterY + halfE,
                         ),
                     )
 
+                    if (animationsEnabled && isFilling) {
+                        val travel = (p / (2f * PI.toFloat()))
+                        for (b in 0..2) {
+                            val frac = (travel + b * 0.33f) % 1f
+                            val bx = left + cylW * (0.28f + b * 0.22f)
+                            val by = (bottomCenterY - (bottomCenterY - waterY) * frac).coerceAtLeast(waterY + 6f)
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.32f * (1f - frac)),
+                                radius = (2.2f + b * 0.6f).dp.toPx(),
+                                center = Offset(bx, by),
+                            )
+                        }
+                    }
+
                     // Subtle elliptical surface meniscus for cylindrical depth
                     drawOval(
-                        color = Color.White.copy(alpha = if (colors.isDark) 0.14f else 0.26f),
+                        color = Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.28f),
                         topLeft = Offset(left + 2.dp.toPx(), waterY - halfE * 0.55f),
                         size = Size(cylW - 4.dp.toPx(), ellipseH * 0.55f),
                     )
@@ -472,17 +483,14 @@ fun RectangularTankVisual(
         label = "tank_fill_level",
     )
 
-    val waveDuration = if (isFilling) 1500 else 2800
-    val phase = if (animationsEnabled && sensorOk && levelPct != null) {
-        rememberInfiniteTransition(label = "tank_wave").animateFloat(
-            initialValue = 0f,
-            targetValue = (2 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(tween(waveDuration, easing = LinearEasing)),
-            label = "tank_wave_phase",
-        )
-    } else {
-        null
-    }
+    val waveDuration = if (isFilling) 1400 else 2400
+    val infiniteTransition = rememberInfiniteTransition(label = "tank_wave")
+    val phase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(tween(waveDuration, easing = LinearEasing)),
+        label = "tank_wave_phase",
+    )
 
     val tankChamberBg = colors.track
     val tankOutline = colors.border
@@ -526,12 +534,12 @@ fun RectangularTankVisual(
                 if (animatedLevel > 0.002f) {
                     val topY = inset + innerH * (1f - animatedLevel)
                     val amp = if (animationsEnabled) {
-                        (if (isFilling) 5.dp else 3.dp).toPx() *
-                            (1f - kotlin.math.abs(animatedLevel - 0.5f) * 1.4f).coerceIn(0.25f, 1f)
+                        (if (isFilling) 7.5.dp else 4.8.dp).toPx() *
+                            (1f - kotlin.math.abs(animatedLevel - 0.5f) * 0.7f).coerceIn(0.6f, 1f)
                     } else {
                         0f
                     }
-                    val p = phase?.value ?: 0f
+                    val p = if (animationsEnabled) phase else 0f
 
                     // Back depth wave
                     val backWave = Path().apply {
@@ -539,7 +547,7 @@ fun RectangularTankVisual(
                         var x = inset
                         while (x <= w - inset + 4f) {
                             val norm = (x - inset) / innerW
-                            val y = topY + sin(norm * 2f * PI.toFloat() - p * 0.85f + 1.4f) * (amp * 0.8f)
+                            val y = topY + sin(norm * 2f * PI.toFloat() - p * 0.9f + 1.4f) * (amp * 0.85f)
                             lineTo(x, y)
                             x += 4f
                         }
@@ -549,7 +557,7 @@ fun RectangularTankVisual(
                     }
                     drawPath(
                         path = backWave,
-                        color = accentColor.copy(alpha = 0.30f),
+                        color = accentColor.copy(alpha = 0.34f),
                     )
 
                     // Foreground primary water body
@@ -558,7 +566,7 @@ fun RectangularTankVisual(
                         var x = inset
                         while (x <= w - inset + 4f) {
                             val norm = (x - inset) / innerW
-                            val y = topY + sin(norm * 2f * PI.toFloat() + p) * amp
+                            val y = topY + sin(norm * 2.2f * PI.toFloat() + p) * amp
                             lineTo(x, y)
                             x += 4f
                         }
@@ -571,12 +579,26 @@ fun RectangularTankVisual(
                         brush = Brush.verticalGradient(
                             colors = listOf(
                                 accentColor.copy(alpha = 0.92f),
-                                colors.secondary.copy(alpha = 0.82f),
+                                colors.secondary.copy(alpha = 0.84f),
                             ),
                             startY = topY,
                             endY = h - inset,
                         ),
                     )
+
+                    if (animationsEnabled && isFilling) {
+                        val travel = (p / (2f * PI.toFloat()))
+                        for (b in 0..2) {
+                            val frac = (travel + b * 0.33f) % 1f
+                            val bx = inset + innerW * (0.28f + b * 0.22f)
+                            val by = ((h - inset) - ((h - inset) - topY) * frac).coerceAtLeast(topY + 6f)
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.32f * (1f - frac)),
+                                radius = (2.2f + b * 0.6f).dp.toPx(),
+                                center = Offset(bx, by),
+                            )
+                        }
+                    }
                 }
 
                 // Threshold guide lines (Pump ON & Pump OFF)

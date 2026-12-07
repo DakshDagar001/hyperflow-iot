@@ -20,6 +20,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -151,7 +152,7 @@ fun PumpScreen(
     val hasLiveEspData = selectedDevice != null &&
         hardwareStatus != null &&
         cloudState == CloudState.CONNECTED &&
-        hardwareStatus?.updatedAtMs?.let { nowMs - it < 60_000L } == true
+        hardwareStatus?.updatedAtMs?.let { nowMs - it < 90_000L } == true
 
     val isDemo = demoState.simulated && !hasLiveEspData
     val isLoadingCloud = !isDemo && selectedDevice == null &&
@@ -159,7 +160,7 @@ fun PumpScreen(
 
     val hardwareOnline = !isDemo && selectedDevice != null &&
         cloudState == CloudState.CONNECTED &&
-        hardwareStatus?.updatedAtMs?.let { nowMs - it < 20_000L } == true
+        hardwareStatus?.updatedAtMs?.let { nowMs - it < com.hyper.flow.device.DEFAULT_HEARTBEAT_TIMEOUT_MS } == true
 
     val isConnected = if (isDemo) demoState.connected else hardwareOnline
     val sensorOk = if (isDemo) demoState.sensorOk else hardwareStatus?.ultrasonicStatus == "OK"
@@ -169,7 +170,7 @@ fun PumpScreen(
     val hasMalfunction = if (isDemo) {
         !demoState.sensorOk
     } else {
-        criticalFaults.isNotEmpty() || hardwareStatus?.safetyState == "FAULT"
+        criticalFaults.any { it.contains("PUMP", ignoreCase = true) || it.contains("RUNTIME", ignoreCase = true) }
     }
     val pumpRunning = if (isDemo) {
         demoState.pumpOn
@@ -496,8 +497,9 @@ fun PumpScreen(
 
                 Spacer(Modifier.height(14.dp))
 
+                val runtimeFaultLatched = !isDemo && faults.any { it == "PUMP_RUNTIME_EXCEEDED" }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    val canStart = !busy && isConnected && !hasMalfunction
+                    val canStart = !busy && isConnected && !runtimeFaultLatched
                     Button(
                         onClick = {
                             pinGuard.requirePin(
@@ -569,6 +571,63 @@ fun PumpScreen(
                         status = cloudCommand?.status,
                         detail = cloudCommand?.result,
                     )
+                    if (isConnected) {
+                        var selectedRelayLevel by remember(selectedDeviceId) { mutableStateOf("LOW") }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Relay trigger:",
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            listOf("LOW" to "Active LOW", "HIGH" to "Active HIGH").forEach { (level, label) ->
+                                val isChosen = selectedRelayLevel == level
+                                OutlinedButton(
+                                    onClick = {
+                                        selectedRelayLevel = level
+                                        selectedDeviceId?.let { id ->
+                                            cloudVm.syncDeviceParameters(
+                                                id,
+                                                org.json.JSONObject().put("relayActiveLevel", level),
+                                            )
+                                        }
+                                    },
+                                    border = BorderStroke(1.dp, if (isChosen) colors.primary else colors.border),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (isChosen) colors.primary else colors.textMuted,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            }
+                        }
+                        if (runtimeFaultLatched) {
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    selectedDeviceId?.let { id ->
+                                        cloudVm.syncDeviceParameters(
+                                            id,
+                                            org.json.JSONObject().put("clearRuntimeFault", true),
+                                        )
+                                    }
+                                },
+                                border = BorderStroke(1.dp, colors.warning),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Reset Max Runtime Lock", color = colors.warning, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -711,7 +770,7 @@ fun PumpScreen(
                                 if (isDemo) {
                                     thresholdSavedBanner = "Thresholds saved locally (Demo Mode — no external signal sent)"
                                 } else {
-                                    thresholdSavedBanner = "Thresholds saved & synced to ESP8266"
+                                    thresholdSavedBanner = "Thresholds saved · update queued for ESP8266"
                                     selectedDeviceId?.let { id ->
                                         val modeStr = if (updated.automaticEnabled) "AUTO" else "MANUAL"
                                         cloudVm.updateDeviceConfig(

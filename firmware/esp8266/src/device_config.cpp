@@ -14,6 +14,7 @@ bool loadDeviceConfig(DeviceConfig& c) {
   c.wifiPassword = doc["password"] | "";
   c.deviceId = doc["deviceId"] | "";
   c.deviceToken = doc["deviceToken"] | "";
+  c.deviceName = doc["deviceName"] | "HyperFlow";
   c.setupSecret = doc["setupSecret"] | "";
   c.pendingSetupSecret = doc["pendingSetupSecret"] | "";
   c.provisioned = doc["provisioned"] | false;
@@ -42,6 +43,7 @@ bool saveDeviceConfig(const DeviceConfig& c) {
   doc["password"] = c.wifiPassword;
   doc["deviceId"] = c.deviceId;
   doc["deviceToken"] = c.deviceToken;
+  doc["deviceName"] = c.deviceName;
   doc["setupSecret"] = c.setupSecret;
   doc["pendingSetupSecret"] = c.pendingSetupSecret;
   doc["provisioned"] = c.provisioned;

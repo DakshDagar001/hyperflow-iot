@@ -6,6 +6,7 @@ struct DeviceConfig {
   String wifiPassword;
   String deviceId;
   String deviceToken;
+  String deviceName = "HyperFlow";
   String setupSecret;
   String pendingSetupSecret;
   bool provisioned = false;

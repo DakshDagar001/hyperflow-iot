@@ -34,21 +34,68 @@ void processCloudCommand(JsonDocument& response, DeviceConfig& config, DeviceSta
     if (mode == "AUTO") { state.mode = PumpMode::Auto; accepted = true; result = "Automatic mode selected; local safety remains authoritative"; }
     else if (mode == "MANUAL") { state.mode = PumpMode::Manual; accepted = true; result = "Manual mode selected; local safety remains authoritative"; }
   } else if (type == "UPDATE_CONFIG") {
-    const int start = parameters["pumpOnPct"] | -1;
-    const int stop = parameters["pumpOffPct"] | -1;
-    const uint32_t maxRun = parameters["maxRuntimeSeconds"] | 0UL;
-    if (start >= 1 && start < stop && stop <= 99 && maxRun >= 60 && maxRun <= 86400) {
-      config.pumpOnPct = start;
-      config.pumpOffPct = stop;
-      config.maxRuntimeSeconds = maxRun;
-      if (parameters["mode"].is<const char*>()) {
-        const String mode = parameters["mode"].as<String>();
-        if (mode == "AUTO") state.mode = PumpMode::Auto;
-        else if (mode == "MANUAL") state.mode = PumpMode::Manual;
+    DeviceConfig next = config;
+    bool valid = true;
+    if (!parameters["pumpOnPct"].isNull() || !parameters["pumpOffPct"].isNull()) {
+      const int start = parameters["pumpOnPct"] | static_cast<int>(next.pumpOnPct);
+      const int stop = parameters["pumpOffPct"] | static_cast<int>(next.pumpOffPct);
+      if (start >= 1 && start < stop && stop <= 99) {
+        next.pumpOnPct = static_cast<uint8_t>(start);
+        next.pumpOffPct = static_cast<uint8_t>(stop);
+      } else {
+        valid = false;
       }
-      accepted = saveDeviceConfig(config);
+    }
+    if (!parameters["maxRuntimeSeconds"].isNull()) {
+      const uint32_t maxRun = parameters["maxRuntimeSeconds"] | 0UL;
+      if (maxRun >= 60 && maxRun <= 86400) next.maxRuntimeSeconds = maxRun;
+      else valid = false;
+    }
+    if (!parameters["emptyDistanceCm"].isNull() || !parameters["fullDistanceCm"].isNull() || !parameters["tankHeightCm"].isNull()) {
+      const float emptyCm = parameters["emptyDistanceCm"] | next.emptyDistanceCm;
+      const float fullCm = parameters["fullDistanceCm"] | next.fullDistanceCm;
+      const float heightCm = parameters["tankHeightCm"] | next.tankHeightCm;
+      if (isfinite(emptyCm) && isfinite(fullCm) && isfinite(heightCm) &&
+          emptyCm > fullCm && emptyCm <= 450.0f && fullCm >= 2.0f &&
+          (emptyCm - fullCm) >= 3.0f && heightCm > 0.0f && heightCm <= 400.0f) {
+        next.emptyDistanceCm = emptyCm;
+        next.fullDistanceCm = fullCm;
+        next.tankHeightCm = heightCm;
+      } else {
+        valid = false;
+      }
+    }
+    if (!parameters["capacityLitres"].isNull()) {
+      const float cap = parameters["capacityLitres"] | 0.0f;
+      if (isfinite(cap) && cap > 0.0f) {
+        next.capacityLitres = cap;
+        next.volumeConfigured = true;
+      } else if (cap == 0.0f) {
+        next.capacityLitres = 0.0f;
+        next.volumeConfigured = false;
+      }
+    }
+    if (parameters["controllerName"].is<const char*>()) {
+      String cname = parameters["controllerName"].as<String>();
+      cname.trim();
+      if (cname.length() > 0 && cname.length() <= 40) next.deviceName = cname;
+    } else if (parameters["tankName"].is<const char*>()) {
+      String tname = parameters["tankName"].as<String>();
+      tname.trim();
+      if (tname.length() > 0 && tname.length() <= 40) next.deviceName = tname;
+    }
+    if (parameters["mode"].is<const char*>()) {
+      const String mode = parameters["mode"].as<String>();
+      if (mode == "AUTO") state.mode = PumpMode::Auto;
+      else if (mode == "MANUAL") state.mode = PumpMode::Manual;
+    }
+    if (valid) {
+      accepted = saveDeviceConfig(next);
+      if (accepted) config = next;
       result = accepted ? "Configuration saved" : "Configuration could not be persisted";
-    } else result = "Invalid pump thresholds or runtime limits";
+    } else {
+      result = "Invalid pump thresholds, calibration, or runtime limits";
+    }
   }
 
   if (!accepted) {

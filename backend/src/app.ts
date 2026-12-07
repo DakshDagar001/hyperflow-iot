@@ -132,13 +132,13 @@ export function buildApp(options: Options): FastifyInstance {
     if (body.dataSource !== dataSource) throw app.httpErrors.forbidden('Telemetry source does not match trusted device classification');
     const { event, ...reading } = body;
     const saved = await options.store.addReading(device.id, body.readingId, reading, dataSource);
-    if (!saved) return reply.code(200).send({ accepted: true, duplicate: true });
     if (event) {
       const isAlert = ['LOW_WATER','CRITICAL_LOW_WATER','HIGH_WATER','OVERFLOW_WARNING','SOURCE_TANK_EMPTY','PUMP_RUNTIME_EXCEEDED','SENSOR_FAILURE','DEVICE_DISCONNECTED','SAFETY_EVENT'].includes(event.category);
       await options.store.addDeviceEvent(device.id, event.id, { ...event, isAlert }, dataSource);
       if (dataSource === 'HARDWARE') await notify(options, device.ownerUid, device.id, event.id, event.category, event.message);
     }
     await options.store.saveStatus(device.id, reading, dataSource);
+    if (!saved) return reply.code(200).send({ accepted: true, duplicate: true });
     return reply.code(202).send({ accepted: true, duplicate: false, dataSource });
   });
   app.get('/v1/device/commands/next', { preHandler: async req => {

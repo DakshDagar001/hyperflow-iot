@@ -22,6 +22,8 @@ constexpr uint32_t HEARTBEAT_STALE_MS = 20000;
 constexpr uint32_t TELEMETRY_INTERVAL_MS = 5000;
 constexpr uint32_t COMMAND_POLL_INTERVAL_MS = 5000;
 constexpr uint32_t CONFIG_SYNC_INTERVAL_MS = 60000;
+constexpr uint32_t SERIAL_PRIORITY_HOLD_MS = 3000;
+constexpr uint32_t BOOT_SERIAL_GRACE_MS = 1200;
 DeviceConfig config;
 DeviceState state;
 TankSensor sensor;
@@ -43,7 +45,8 @@ uint32_t pairingWindowStartedAt = 0;
 uint32_t provisionButtonSince = 0;
 bool provisionButtonHandled = false;
 #endif
-uint32_t nextTelemetryAt = 0, nextCommandPollAt = 0, nextConfigSyncAt = 0;
+uint32_t nextTelemetryAt = BOOT_SERIAL_GRACE_MS, nextCommandPollAt = BOOT_SERIAL_GRACE_MS + 2500, nextConfigSyncAt = 15000;
+uint32_t lastSerialRxMs = 0;
 #if HF_HAS_FLOAT_SWITCHES
 volatile bool emergencyStopSeen = false;
 
@@ -371,9 +374,14 @@ void handleProvisioningCommand(const char* line) {
   ESP.restart();
 }
 
+bool serialBusyRecently(uint32_t now) {
+  return Serial.available() > 0 || (lastSerialRxMs != 0 && static_cast<uint32_t>(now - lastSerialRxMs) < SERIAL_PRIORITY_HOLD_MS);
+}
+
 void pollSerialProvisioning() {
   static char lineBuf[HyperFlow::SerialLineAccumulator::MAX_LINE_BYTES + 1];
   while (Serial.available() > 0) {
+    lastSerialRxMs = millis();
     const int raw = Serial.read();
     if (raw < 0) break;
     size_t lineLen = 0;
@@ -453,7 +461,8 @@ void loopOnce() {
   bool madeCloudRequest = false;
   // Prioritize pending USB serial commands so incoming handshake/provisioning bytes are never
   // queued behind a synchronous DNS/TLS round-trip.
-  if (Serial.available() == 0 && static_cast<int32_t>(now - nextTelemetryAt) >= 0) {
+  const uint32_t requestNow = millis();
+  if (!serialBusyRecently(requestNow) && static_cast<int32_t>(requestNow - nextTelemetryAt) >= 0) {
     if (network.submitTelemetry(config, state)) backendAuthenticated = true;
     else if (network.backendAuthRejected()) backendAuthenticated = false;
     nextTelemetryAt = millis() + TELEMETRY_INTERVAL_MS;
@@ -464,9 +473,10 @@ void loopOnce() {
   // Do not run two synchronous TLS requests in one pass. Each may take 8 s, starving USB serial
   // command handling and delaying the first telemetry heartbeat on a cold Render wake-up.
   // Also skip command/config polling while waiting on a wireless claim or after backend auth rejection.
-  if (!madeCloudRequest && Serial.available() == 0 && !(pairingWindowActive && !backendAuthenticated) &&
+  const uint32_t pollNow = millis();
+  if (!madeCloudRequest && !serialBusyRecently(pollNow) && !(pairingWindowActive && !backendAuthenticated) &&
       !network.backendAuthRejected() && network.connected() && network.timeSynced()) {
-    if (static_cast<int32_t>(now - nextCommandPollAt) >= 0) {
+    if (static_cast<int32_t>(pollNow - nextCommandPollAt) >= 0) {
       JsonDocument response;
       if (network.pollCommand(config, response)) processCloudCommand(response, config, state, pump, network, state.safetyReady);
       nextCommandPollAt = millis() + COMMAND_POLL_INTERVAL_MS;

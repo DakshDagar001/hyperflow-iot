@@ -29,8 +29,13 @@ class NetworkManager {
   bool acknowledge(const DeviceConfig& config, const String& id, const char* status, const char* result);
 
  private:
+  void triggerTimeSync(uint32_t now);
   uint32_t nextWifiAttemptMs_ = 0;
   uint32_t nextTimeCheckMs_ = 0;
+  uint32_t wifiConnectedAtMs_ = 0;
+  uint32_t lastNtpTriggerMs_ = 0;
+  uint32_t lastHttpTimeFallbackMs_ = 0;
+  bool ntpTriggeredForLink_ = false;
   uint32_t retryDelayMs_ = HyperFlow::WIFI_INITIAL_RETRY_MS;
   bool timeSynced_ = false;
   bool wasEverConnected_ = false;
@@ -46,6 +51,7 @@ class NetworkManager {
   const char* telemetryStateCode_ = "NOT_STARTED";
   HyperFlow::WifiConnectionState wifiState_ = HyperFlow::WifiConnectionState::WifiNotConfigured;
   String bootId_;
+  String lastConfigMode_;
   uint32_t lastReportedFaults_ = 0;
   bool relayReported_ = false;
   bool relayReportInitialized_ = false;

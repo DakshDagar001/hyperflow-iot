@@ -14,7 +14,7 @@ internal fun isFreshHardwareHeartbeat(
     timestampMs: Long?,
     afterMs: Long,
     nowMs: Long,
-    timeoutMs: Long = 20_000L,
+    timeoutMs: Long = DEFAULT_HEARTBEAT_TIMEOUT_MS,
 ): Boolean = dataSource.equals("HARDWARE", ignoreCase = true) &&
     timestampMs != null && timestampMs >= afterMs - 3_000L && isRecentHeartbeat(timestampMs, nowMs, timeoutMs)
 
@@ -331,7 +331,7 @@ fun resolveDeviceWifiState(
     nowMs: Long,
     cloudState: CloudState,
     usbReportedState: WifiConnectionState? = null,
-    heartbeatTimeoutMs: Long = 20_000L,
+    heartbeatTimeoutMs: Long = DEFAULT_HEARTBEAT_TIMEOUT_MS,
 ): WifiConnectionState {
     val heartbeatFresh = hasPairedDevice && !deviceRevoked && isRecentHeartbeat(lastSeenMs, nowMs, heartbeatTimeoutMs)
     if (heartbeatFresh) return WifiConnectionState.CONNECTED

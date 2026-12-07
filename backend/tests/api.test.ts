@@ -9,7 +9,10 @@ class MemoryStore implements Store {
   idem = new Map<string, string>();
   registration = new Map<string, string>();
   readings = new Set<string>();
+  events = new Set<string>();
   notifications = new Set<string>();
+  statusSaves = 0;
+  failNextStatusSave = false;
   storedSources: DeviceDataSource[] = [];
   registeredTokens = new Map<string, string[]>();
   readyOk = true;
@@ -44,8 +47,8 @@ class MemoryStore implements Store {
   }
   async expire(now: number) { let n=0; for (const c of this.commands.values()) if (c.expiresAt <= now && ['QUEUED','SENT','ACKNOWLEDGED'].includes(c.status)) { c.status='EXPIRED'; n++; } return n; }
   async addReading(deviceId: string, readingId: string, _data: Record<string, unknown>, source: DeviceDataSource) { const k = `${deviceId}:${readingId}`; if (this.readings.has(k)) return false; this.readings.add(k); this.storedSources.push(source); return true; }
-  async saveStatus(_deviceId: string, _data: Record<string, unknown>, source: DeviceDataSource) { this.storedSources.push(source); }
-  async addDeviceEvent(_deviceId: string, _eventId: string, _data: Record<string, unknown>, source: DeviceDataSource) { this.storedSources.push(source); return true; }
+  async saveStatus(_deviceId: string, _data: Record<string, unknown>, source: DeviceDataSource) { if (this.failNextStatusSave) { this.failNextStatusSave = false; throw new Error('transient saveStatus failure'); } this.statusSaves++; this.storedSources.push(source); }
+  async addDeviceEvent(deviceId: string, eventId: string, _data: Record<string, unknown>, source: DeviceDataSource) { const k = `${deviceId}:${eventId}`; if (this.events.has(k)) return false; this.events.add(k); this.storedSources.push(source); return true; }
   async addNotification(uid: string, eventId: string) { const k=`${uid}:${eventId}`; if (this.notifications.has(k)) return false; this.notifications.add(k); return true; }
   async markNotificationDelivered() {}
   async tokens(uid: string) { return (this.registeredTokens.get(uid) ?? []).map(token => ({ id: token, token })); }
@@ -156,12 +159,19 @@ describe('HyperFlow API foundation', () => {
     expect((await app.inject({ method:'POST', url:`/v1/device/commands/${first.json().command.id}/ack`, headers:{'x-device-id':'tank-1','x-device-token':'device-secret-12345678901234567890'}, payload:{status:'ACKNOWLEDGED'} })).statusCode).toBe(200);
     expect((await app.inject({ method:'POST', url:`/v1/device/commands/${first.json().command.id}/ack`, headers:{'x-device-id':'tank-1','x-device-token':'device-secret-12345678901234567890'}, payload:{status:'COMPLETED',result:'Output relay activated'} })).json().command.status).toBe('COMPLETED');
   });
-  it('deduplicates hardware readings and notification event IDs', async () => {
+  it('deduplicates hardware readings and heals unfinished status on retry', async () => {
     const headers = {'x-device-id':'tank-1','x-device-token':'device-secret-12345678901234567890'};
     const payload = {protocolVersion:1,readingId:'reading-123456',timestamp:Date.now(),dataSource:'HARDWARE',levelPct:20,waterDistanceCm:32,pumpStatus:'OFF',mode:'AUTO',floatSwitch:'NORMAL',ultrasonicStatus:'OK',uptimeSeconds:5,event:{id:'event-123456',category:'LOW_WATER',message:'Low water'}};
-    expect((await app.inject({method:'POST',url:'/v1/device/telemetry',headers,payload})).statusCode).toBe(202);
-    expect((await app.inject({method:'POST',url:'/v1/device/telemetry',headers,payload})).json().duplicate).toBe(true);
+    store.failNextStatusSave = true;
+    expect((await app.inject({method:'POST',url:'/v1/device/telemetry',headers,payload})).statusCode).toBe(500);
     expect(store.readings.size).toBe(1);
+    expect(store.statusSaves).toBe(0);
+    const retry = await app.inject({method:'POST',url:'/v1/device/telemetry',headers,payload});
+    expect(retry.statusCode).toBe(200);
+    expect(retry.json().duplicate).toBe(true);
+    expect(store.readings.size).toBe(1);
+    expect(store.events.size).toBe(1);
+    expect(store.statusSaves).toBe(1);
   });
   it('accepts sensor-fault heartbeat telemetry without inventing a water level', async () => {
     const response = await app.inject({ method:'POST', url:'/v1/device/telemetry', headers:{'x-device-id':'tank-1','x-device-token':'device-secret-12345678901234567890'}, payload:{protocolVersion:1,readingId:'reading-fault-1234',bootId:'boot-123456',sequenceNumber:3,firmwareVersion:'1.0.0',timestamp:Date.now(),dataSource:'HARDWARE',pumpStatus:'OFF',relayOutputState:'OFF',pumpRequestedState:'OFF',mode:'AUTO',floatSwitch:'NORMAL',overflowFloatState:'NORMAL',sourceLowFloatState:'NORMAL',safetyState:'BLOCKED',faultCodes:['ULTRASONIC_FAULT'],ultrasonicStatus:'FAULT',uptimeSeconds:12} });

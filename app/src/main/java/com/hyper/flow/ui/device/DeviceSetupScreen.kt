@@ -94,7 +94,7 @@ import com.hyper.flow.ui.theme.HyperFlowSpacing
 import com.hyper.flow.ui.theme.HyperFlowTheme
 import kotlinx.coroutines.delay
 
-private const val HEARTBEAT_TIMEOUT_MS = 20_000L
+private const val HEARTBEAT_TIMEOUT_MS = com.hyper.flow.device.DEFAULT_HEARTBEAT_TIMEOUT_MS
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

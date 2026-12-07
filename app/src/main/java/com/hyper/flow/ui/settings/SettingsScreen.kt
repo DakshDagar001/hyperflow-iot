@@ -280,7 +280,7 @@ fun SettingsScreen(
                 )
             } else {
                 activeDevices.forEach { device ->
-                    val online = device.lastSeenMs?.let { System.currentTimeMillis() - it < 20_000L } == true
+                    val online = device.lastSeenMs?.let { System.currentTimeMillis() - it < com.hyper.flow.device.DEFAULT_HEARTBEAT_TIMEOUT_MS } == true
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
