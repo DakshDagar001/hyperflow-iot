@@ -362,6 +362,51 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
+                    Text("Ultrasonic Sensor", color = colors.textMuted, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = status?.ultrasonicStatus?.let { st ->
+                            val dist = status?.distanceCm?.let { String.format(java.util.Locale.US, " (%.1f cm)", it) }.orEmpty()
+                            "$st$dist"
+                        } ?: "—",
+                        color = if (status?.ultrasonicStatus == "OK") colors.success else colors.textPrimary,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Float / Safety Interlock", color = colors.textMuted, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = listOfNotNull(status?.floatSwitch ?: status?.overflowFloatState, status?.safetyState)
+                            .takeIf { it.isNotEmpty() }?.joinToString(" · ") ?: "—",
+                        color = colors.textPrimary,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Controller Uptime", color = colors.textMuted, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = status?.uptimeSeconds?.let { sec ->
+                            val h = sec / 3600
+                            val m = (sec % 3600) / 60
+                            val s = sec % 60
+                            if (h > 0) "${h}h ${m}m" else if (m > 0) "${m}m ${s}s" else "${s}s"
+                        } ?: "—",
+                        color = colors.textPrimary,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
                     Text("Power Recovery", color = colors.textMuted, style = MaterialTheme.typography.bodySmall)
                     Text("Auto-resume enabled", color = colors.success, style = MaterialTheme.typography.bodySmall)
                 }

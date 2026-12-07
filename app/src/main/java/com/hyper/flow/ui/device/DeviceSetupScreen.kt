@@ -474,7 +474,7 @@ fun DeviceSetupScreen(
                                                 text = when {
                                                     linkedDevice != null -> "Already paired · ${esp.ipAddress}"
                                                     esp.pairingReady -> "Ready to pair · ${esp.ipAddress}"
-                                                    else -> "Hold device button for 3s · ${esp.ipAddress}"
+                                                    else -> "Claim window closed · open over USB · ${esp.ipAddress}"
                                                 },
                                                 color = if (linkedDevice != null || esp.pairingReady) colors.success else colors.textMuted,
                                                 style = MaterialTheme.typography.bodySmall,

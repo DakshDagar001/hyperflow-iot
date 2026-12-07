@@ -111,6 +111,7 @@ fun AlertsScreen(
     val cloudDevices by cloudVm.devices.collectAsState()
     val selectedDeviceId by cloudVm.selectedDeviceId.collectAsState()
     val hardwareEvents by cloudVm.hardwareEvents.collectAsState()
+    val hardwareHistory by cloudVm.hardwareHistory.collectAsState()
     val hardwareStatus by cloudVm.selectedStatus.collectAsState()
 
     val demoAlerts by vm.filtered.collectAsState()
@@ -160,12 +161,13 @@ fun AlertsScreen(
                             ),
                         )
                     }
+                    val interlockCodes = setOf("FLOAT_SWITCHES_NOT_INSTALLED", "FLOAT_POLARITY_UNVERIFIED", "RELAY_CONFIG_UNVERIFIED", "TIME_NOT_SYNCED")
                     st.faultCodes.forEach { code ->
                         add(
                             ActiveAlertItem(
                                 title = formatFaultTitle(code),
                                 detail = formatFaultDetail(code),
-                                critical = true,
+                                critical = code !in interlockCodes,
                             ),
                         )
                     }
@@ -324,9 +326,9 @@ fun AlertsScreen(
             }
         }
 
-        // Section Switcher: Alerts vs Pump Activity
+        // Section Switcher: Alerts vs Pump Activity vs Sensor Readings
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            val sections = listOf("Alerts", "Pump Activity")
+            val sections = listOf("Alerts", "Pump Activity", "Readings")
             sections.forEachIndexed { index, title ->
                 SegmentedButton(
                     selected = selectedSection == index,
@@ -340,7 +342,13 @@ fun AlertsScreen(
                         activeBorderColor = colors.primary,
                         inactiveBorderColor = colors.border,
                     ),
-                    modifier = Modifier.testTag(if (index == 0) "alerts_tab_alerts" else "alerts_tab_activity"),
+                    modifier = Modifier.testTag(
+                        when (index) {
+                            0 -> "alerts_tab_alerts"
+                            1 -> "alerts_tab_activity"
+                            else -> "alerts_tab_readings"
+                        },
+                    ),
                 ) {
                     Text(title, style = MaterialTheme.typography.labelLarge)
                 }
@@ -508,7 +516,7 @@ fun AlertsScreen(
                     }
                 }
             }
-        } else {
+        } else if (selectedSection == 1) {
             // Pump Activity History Tab
             AnimatedVisibility(
                 visible = true,
@@ -538,6 +546,54 @@ fun AlertsScreen(
                                 if (idx < pumpHistoryItems.lastIndex) {
                                     HorizontalDivider(color = colors.border.copy(alpha = 0.6f))
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Live Sensor Telemetry History (Firestore devices/{id}/readings)
+            if (isDemo || hardwareHistory.isEmpty()) {
+                HfEmptyStateCard(
+                    icon = Icons.Outlined.History,
+                    title = if (isDemo) "Sensor log unavailable in Demo Mode" else "No sensor readings recorded yet",
+                    message = if (isDemo) {
+                        "Connect your ESP8266 controller to view live ultrasonic readings from Firestore."
+                    } else {
+                        "Readings arrive every 5 seconds once the ESP8266 connects to Wi-Fi and syncs NTP time."
+                    },
+                )
+            } else {
+                HfSurfaceCard(modifier = Modifier.fillMaxWidth().staggerIn(0)) {
+                    HfSectionHeader(
+                        title = "ESP8266 Telemetry Log",
+                        subtitle = "Latest ${hardwareHistory.size} persisted hardware readings",
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        hardwareHistory.take(40).forEachIndexed { idx, reading ->
+                            val levelStr = reading.levelPct?.let { "${it.toInt()}%" } ?: "—"
+                            val distStr = reading.distanceCm?.let { String.format(Locale.US, "%.1f cm", it) } ?: "—"
+                            val sensorStr = reading.sensorStatus ?: "—"
+                            val pumpStr = reading.pumpStatus ?: "UNKNOWN"
+                            val faultsStr = reading.faultCodes.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "none"
+                            val readingItem = ActivityLogItem(
+                                id = "reading-${reading.timestampMs}-$idx",
+                                title = "Level $levelStr · Dist $distStr ($sensorStr)",
+                                detail = "Pump: $pumpStr · Flags: $faultsStr",
+                                timestampMs = reading.timestampMs,
+                                severity = if (sensorStr == "OK") "INFO" else "WARNING",
+                                isPumpEvent = false,
+                                isRead = true,
+                                icon = if (sensorStr == "OK") Icons.Outlined.CheckCircle else Icons.Outlined.WarningAmber,
+                            )
+                            EventTimelineRow(
+                                item = readingItem,
+                                timeText = timeFmt.format(Date(reading.timestampMs)),
+                                onTap = null,
+                            )
+                            if (idx < minOf(hardwareHistory.size, 40) - 1) {
+                                HorizontalDivider(color = colors.border.copy(alpha = 0.6f))
                             }
                         }
                     }
@@ -649,6 +705,7 @@ private fun formatHardwareCategory(category: String): String = when (category) {
 
 private fun formatFaultTitle(code: String): String = when {
     code.contains("ULTRASONIC", ignoreCase = true) || code.contains("SENSOR", ignoreCase = true) || code.contains("STALE", ignoreCase = true) -> "Ultrasonic sensor error"
+    code == "FLOAT_SWITCHES_NOT_INSTALLED" -> "Float switches not installed"
     code.contains("FLOAT_POLARITY", ignoreCase = true) -> "Float switches not verified"
     code.contains("RELAY_CONFIG", ignoreCase = true) -> "Relay polarity unverified"
     code.contains("TIME_NOT_SYNCED", ignoreCase = true) -> "Controller clock syncing (NTP)"
@@ -658,6 +715,7 @@ private fun formatFaultTitle(code: String): String = when {
 
 private fun formatFaultDetail(code: String): String = when {
     code.contains("ULTRASONIC", ignoreCase = true) || code.contains("SENSOR", ignoreCase = true) || code.contains("STALE", ignoreCase = true) -> "The ultrasonic sensor reported an invalid or stale reading. Check TRIG/ECHO wiring and 5V ECHO divider."
+    code == "FLOAT_SWITCHES_NOT_INSTALLED" -> "Overflow and source-low float switches are absent; float state is UNKNOWN and pump start is hard-locked."
     code.contains("FLOAT_POLARITY", ignoreCase = true) -> "Float switches are absent or unverified, so float state is UNKNOWN and pump automation remains blocked."
     code.contains("RELAY_CONFIG", ignoreCase = true) -> "Relay output polarity is unverified, so pump GPIO stays high-impedance for safety."
     code.contains("TIME_NOT_SYNCED", ignoreCase = true) -> "Controller is waiting for NTP time sync before sending HTTPS telemetry."

@@ -208,7 +208,7 @@ fun TankScreen(
     val liveWaterHeightCm: Float? = when {
         hasLiveEspData && status?.ultrasonicStatus == "OK" -> {
             val rawDistance = status?.distanceCm?.toFloat()
-            if (rawDistance != null) {
+            if (rawDistance != null && rawDistance <= draftConfig.calibrationEmptyCm + 5f) {
                 TankCalculations.waterHeightFromSensorCm(
                     sensorDistanceCm = rawDistance,
                     emptyReferenceCm = draftConfig.calibrationEmptyCm,
@@ -352,6 +352,44 @@ fun TankScreen(
                 }
                 Box(Modifier.weight(1f)) {
                     Metric(label = "Remaining", value = formatVol(remainingVolumeL))
+                }
+            }
+        }
+
+        if (!usingDemo && selectedDevice != null) {
+            val st = status
+            HfSurfaceCard(modifier = Modifier.fillMaxWidth().staggerIn(1)) {
+                HfSectionHeader(
+                    title = "Live ESP8266 Sensor Reading",
+                    subtitle = if (st != null) "Telemetry from ${selectedDevice.name} (fw ${st.firmwareVersion ?: "—"})" else "Awaiting telemetry from ${selectedDevice.name}",
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        Metric(
+                            label = "Ultrasonic",
+                            value = st?.ultrasonicStatus ?: "—",
+                            emphasis = st?.ultrasonicStatus == "OK",
+                        )
+                    }
+                    Box(Modifier.weight(1f)) {
+                        Metric(
+                            label = "Raw Distance",
+                            value = st?.distanceCm?.let {
+                                val v = if (isImperial) it.toFloat() / 2.54f else it.toFloat()
+                                String.format(java.util.Locale.US, "%.1f %s", v, distanceUnit)
+                            } ?: "—",
+                        )
+                    }
+                    Box(Modifier.weight(1f)) {
+                        Metric(
+                            label = "ESP Level",
+                            value = st?.levelPct?.let { "${it.roundToInt()}%" } ?: "—",
+                        )
+                    }
                 }
             }
         }

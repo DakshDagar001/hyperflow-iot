@@ -45,7 +45,8 @@ data class HardwareStatus(
     val updatedAtMs: Long?, val timestampMs: Long?, val firmwareVersion: String?, val levelPct: Double?,
     val distanceCm: Double?, val volumeLitres: Double?, val pumpMode: String?, val relayOutputState: String?,
     val pumpStatus: String?, val overflowFloatState: String?, val sourceLowFloatState: String?,
-    val ultrasonicStatus: String?, val safetyState: String?, val faultCodes: List<String>, val wifiRssi: Long?
+    val ultrasonicStatus: String?, val safetyState: String?, val faultCodes: List<String>, val wifiRssi: Long?,
+    val floatSwitch: String? = null, val pumpRequestedState: String? = null, val uptimeSeconds: Long? = null
 )
 data class CloudCommand(val id: String, val status: String, val result: String?)
 data class HardwareReading(val timestampMs: Long, val levelPct: Double?, val distanceCm: Double?, val relayOutputState: String?, val pumpStatus: String?, val sensorStatus: String?, val faultCodes: List<String>)
@@ -216,7 +217,10 @@ class CloudRepository(context: Context) {
                         pumpStatus = d["pumpStatus"] as? String, overflowFloatState = d["overflowFloatState"] as? String,
                         sourceLowFloatState = d["sourceLowFloatState"] as? String, ultrasonicStatus = d["ultrasonicStatus"] as? String,
                         safetyState = d["safetyState"] as? String, faultCodes = (d["faultCodes"] as? List<*>)?.mapNotNull { it as? String }.orEmpty(),
-                        wifiRssi = (d["wifiRssi"] as? Number)?.toLong()
+                        wifiRssi = (d["wifiRssi"] as? Number)?.toLong(),
+                        floatSwitch = d["floatSwitch"] as? String,
+                        pumpRequestedState = d["pumpRequestedState"] as? String,
+                        uptimeSeconds = (d["uptimeSeconds"] as? Number)?.toLong()
                     ))
                 }
             }

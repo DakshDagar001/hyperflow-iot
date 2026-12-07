@@ -252,7 +252,7 @@ private fun buildHardwareSnapshot(
     val sensorOk = status?.ultrasonicStatus == "OK"
     val measuredDistanceCm = status?.distanceCm?.toFloat()
     val waterHeightCm: Float? = if (sensorOk) {
-        if (measuredDistanceCm != null) {
+        if (measuredDistanceCm != null && measuredDistanceCm <= cfg.calibrationEmptyCm + 5f) {
             TankCalculations.waterHeightFromSensorCm(
                 sensorDistanceCm = measuredDistanceCm,
                 emptyReferenceCm = cfg.calibrationEmptyCm,
@@ -276,17 +276,21 @@ private fun buildHardwareSnapshot(
     val pumpVerifiedOn = status?.pumpStatus == "ON"
     val pumpOn = pumpVerifiedOn || relayOutputOn
     val relayFlowUnverified = relayOutputOn && status?.pumpStatus == "UNKNOWN"
+    val safetyBlocked = status?.safetyState == "BLOCKED"
     val faults = status?.faultCodes.orEmpty()
-    val pumpMalfunction = faults.any { it.contains("PUMP", ignoreCase = true) || it.contains("RUNTIME", ignoreCase = true) } ||
+    val interlockCodes = setOf("FLOAT_SWITCHES_NOT_INSTALLED", "FLOAT_POLARITY_UNVERIFIED", "RELAY_CONFIG_UNVERIFIED", "TIME_NOT_SYNCED")
+    val criticalFaults = faults.filterNot { it in interlockCodes }
+    val interlockFaults = faults.filter { it in interlockCodes }
+    val pumpMalfunction = criticalFaults.any { it.contains("PUMP", ignoreCase = true) || it.contains("RUNTIME", ignoreCase = true) } ||
         status?.safetyState == "FAULT"
 
     val alertTitle: String?
     val alertDetail: String?
     val alertCritical: Boolean
     when {
-        faults.isNotEmpty() -> {
+        criticalFaults.isNotEmpty() -> {
             alertTitle = "System fault detected"
-            alertDetail = faults.joinToString(" · ")
+            alertDetail = criticalFaults.joinToString(" · ")
             alertCritical = true
         }
         status != null && !sensorOk -> {
@@ -312,6 +316,11 @@ private fun buildHardwareSnapshot(
         levelPct != null && levelPct >= cfg.highWarnPct -> {
             alertTitle = "Tank full"
             alertDetail = "Tank level reached ${levelPct.roundToInt()}%."
+            alertCritical = false
+        }
+        interlockFaults.isNotEmpty() || safetyBlocked -> {
+            alertTitle = "Pump locked (safety interlock)"
+            alertDetail = interlockFaults.ifEmpty { listOf("SAFETY_BLOCKED") }.joinToString(" · ")
             alertCritical = false
         }
         else -> {
@@ -340,6 +349,7 @@ private fun buildHardwareSnapshot(
             pumpMalfunction -> "FAULT"
             relayFlowUnverified -> "RELAY ON"
             pumpOn -> "ON"
+            safetyBlocked -> "LOCKED"
             status == null -> "—"
             else -> "OFF"
         },
@@ -347,6 +357,7 @@ private fun buildHardwareSnapshot(
             pumpMalfunction -> "Check pump alerts"
             relayFlowUnverified -> "Relay driven · flow unverified"
             pumpOn -> "Active filling"
+            safetyBlocked -> if (status?.pumpStatus == "UNKNOWN") "Interlocked · relay unverified" else "Safety interlock active"
             status == null -> "Awaiting telemetry"
             else -> "Standby"
         },

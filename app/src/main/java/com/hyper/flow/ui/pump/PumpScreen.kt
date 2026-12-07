@@ -164,10 +164,12 @@ fun PumpScreen(
     val isConnected = if (isDemo) demoState.connected else hardwareOnline
     val sensorOk = if (isDemo) demoState.sensorOk else hardwareStatus?.ultrasonicStatus == "OK"
     val faults = if (isDemo) emptyList() else hardwareStatus?.faultCodes.orEmpty()
+    val interlockCodes = setOf("FLOAT_SWITCHES_NOT_INSTALLED", "FLOAT_POLARITY_UNVERIFIED", "RELAY_CONFIG_UNVERIFIED", "TIME_NOT_SYNCED")
+    val criticalFaults = faults.filterNot { it in interlockCodes }
     val hasMalfunction = if (isDemo) {
         !demoState.sensorOk
     } else {
-        faults.isNotEmpty() || hardwareStatus?.safetyState == "FAULT"
+        criticalFaults.isNotEmpty() || hardwareStatus?.safetyState == "FAULT"
     }
     val pumpRunning = if (isDemo) {
         demoState.pumpOn
@@ -190,7 +192,7 @@ fun PumpScreen(
     val accentStatusColor = when {
         hasMalfunction -> colors.danger
         pumpRunning -> colors.primary
-        !isConnected -> colors.warning
+        safetyBlocked || !isConnected -> colors.warning
         else -> colors.textMuted
     }
 
