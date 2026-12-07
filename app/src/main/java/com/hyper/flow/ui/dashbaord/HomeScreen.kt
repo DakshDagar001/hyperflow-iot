@@ -56,6 +56,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -84,6 +85,7 @@ import com.hyper.flow.device.TankCalculations
 import com.hyper.flow.device.TankConfig
 import com.hyper.flow.device.TankShape
 import com.hyper.flow.ui.settings.SettingsViewModel
+import com.hyper.flow.ui.splash.HyperFlowLogo
 import com.hyper.flow.ui.theme.HfDemoModeBanner
 import com.hyper.flow.ui.theme.HfEmptyStateCard
 import com.hyper.flow.ui.theme.HfMetricTile
@@ -275,52 +277,45 @@ private fun buildHardwareSnapshot(
     val relayOutputOn = status?.relayOutputState == "ON"
     val pumpVerifiedOn = status?.pumpStatus == "ON"
     val pumpOn = pumpVerifiedOn || relayOutputOn
-    val relayFlowUnverified = relayOutputOn && status?.pumpStatus == "UNKNOWN"
-    val safetyBlocked = status?.safetyState == "BLOCKED"
     val faults = status?.faultCodes.orEmpty()
-    val interlockCodes = setOf("FLOAT_SWITCHES_NOT_INSTALLED", "FLOAT_POLARITY_UNVERIFIED", "RELAY_CONFIG_UNVERIFIED", "TIME_NOT_SYNCED")
-    val criticalFaults = faults.filterNot { it in interlockCodes }
-    val interlockFaults = faults.filter { it in interlockCodes }
-    val pumpMalfunction = criticalFaults.any { it.contains("PUMP", ignoreCase = true) || it.contains("RUNTIME", ignoreCase = true) } ||
+    val importantFaults = faults.filterNot {
+        it in setOf("FLOAT_SWITCHES_NOT_INSTALLED", "FLOAT_POLARITY_UNVERIFIED", "RELAY_CONFIG_UNVERIFIED", "TIME_NOT_SYNCED")
+    }
+    val pumpMalfunction = importantFaults.any { it.contains("PUMP", ignoreCase = true) || it.contains("RUNTIME", ignoreCase = true) } ||
         status?.safetyState == "FAULT"
 
     val alertTitle: String?
     val alertDetail: String?
     val alertCritical: Boolean
     when {
-        criticalFaults.isNotEmpty() -> {
-            alertTitle = "System fault detected"
-            alertDetail = criticalFaults.joinToString(" · ")
+        importantFaults.isNotEmpty() -> {
+            alertTitle = if (importantFaults.any { it.contains("RUNTIME") }) "Pump max runtime exceeded" else "Ultrasonic sensor fault"
+            alertDetail = importantFaults.joinToString(" · ")
             alertCritical = true
         }
         status != null && !sensorOk -> {
             alertTitle = "Ultrasonic sensor error"
-            alertDetail = "No valid water-level reading. Check sensor wiring and alignment."
+            alertDetail = "No valid water-level reading. Check TRIG/ECHO wiring and calibration."
             alertCritical = true
         }
         !online -> {
-            alertTitle = "Device offline"
-            alertDetail = "Showing last confirmed reading. Controller resumes automatically when power/Wi-Fi returns."
+            alertTitle = "Controller offline"
+            alertDetail = "Waiting for ESP8266 heartbeat."
             alertCritical = false
         }
         levelPct != null && levelPct <= cfg.criticalLowPct -> {
             alertTitle = "Critical low water"
-            alertDetail = "Tank level is at ${levelPct.roundToInt()}%."
+            alertDetail = "Tank level is ${levelPct.roundToInt()}%."
             alertCritical = true
         }
         levelPct != null && levelPct <= cfg.lowWarnPct -> {
             alertTitle = "Low water warning"
-            alertDetail = "Tank level is at ${levelPct.roundToInt()}%."
+            alertDetail = "Tank level is ${levelPct.roundToInt()}%."
             alertCritical = false
         }
         levelPct != null && levelPct >= cfg.highWarnPct -> {
             alertTitle = "Tank full"
             alertDetail = "Tank level reached ${levelPct.roundToInt()}%."
-            alertCritical = false
-        }
-        interlockFaults.isNotEmpty() || safetyBlocked -> {
-            alertTitle = "Pump locked (safety interlock)"
-            alertDetail = interlockFaults.ifEmpty { listOf("SAFETY_BLOCKED") }.joinToString(" · ")
             alertCritical = false
         }
         else -> {
@@ -347,17 +342,13 @@ private fun buildHardwareSnapshot(
         pumpMalfunction = pumpMalfunction,
         pumpStatusText = when {
             pumpMalfunction -> "FAULT"
-            relayFlowUnverified -> "RELAY ON"
             pumpOn -> "ON"
-            safetyBlocked -> "LOCKED"
             status == null -> "—"
             else -> "OFF"
         },
         pumpSubtitle = when {
             pumpMalfunction -> "Check pump alerts"
-            relayFlowUnverified -> "Relay driven · flow unverified"
             pumpOn -> "Active filling"
-            safetyBlocked -> if (status?.pumpStatus == "UNKNOWN") "Interlocked · relay unverified" else "Safety interlock active"
             status == null -> "Awaiting telemetry"
             else -> "Standby"
         },
@@ -372,7 +363,7 @@ private fun buildHardwareSnapshot(
         activeAlertTitle = alertTitle,
         activeAlertDetail = alertDetail,
         activeAlertCritical = alertCritical,
-        alertCount = if (alertTitle != null) maxOf(1, faults.size) else 0,
+        alertCount = if (alertTitle != null && alertCritical) maxOf(1, importantFaults.size) else if (alertTitle != null) 1 else 0,
         units = cfg.measurementUnits,
     )
 }
@@ -427,6 +418,18 @@ fun HomeScreen(
         (cloudState == CloudState.CONNECTING || cloudState == CloudState.SYNCING)
 
     var showPreviewTools by remember { mutableStateOf(false) }
+    var connectedBanner by remember { mutableStateOf<String?>(null) }
+    var wasOnlineBanner by remember { mutableStateOf(false) }
+
+    LaunchedEffect(snapshot?.online, snapshot?.deviceLabel) {
+        val isOnlineNow = snapshot?.online == true
+        if (isOnlineNow && !wasOnlineBanner && snapshot != null) {
+            connectedBanner = "${snapshot.deviceLabel} Connected"
+            kotlinx.coroutines.delay(2600)
+            connectedBanner = null
+        }
+        wasOnlineBanner = isOnlineNow
+    }
 
     Column(
         modifier = Modifier
@@ -441,43 +444,50 @@ fun HomeScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (userName.isNotEmpty()) "Hello, $userName" else "HyperFlow",
-                    color = colors.textPrimary,
-                    style = MaterialTheme.typography.headlineMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(2.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val connColor = when {
-                        snapshot?.online == true -> colors.success
-                        isLoadingCloud -> colors.primary
-                        else -> colors.warning
-                    }
-                    val connLabel = when {
-                        snapshot == null && isLoadingCloud -> "Connecting"
-                        snapshot == null -> "No device"
-                        snapshot.online -> "Online"
-                        else -> "Offline"
-                    }
-                    HfStatusBadge(
-                        text = connLabel,
-                        color = connColor,
-                        pulse = snapshot?.online == true,
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                HyperFlowLogo(size = 38.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (userName.isNotEmpty()) "Hello, $userName" else "HyperFlow",
+                        color = colors.textPrimary,
+                        style = MaterialTheme.typography.headlineMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    if (snapshot != null) {
-                        Text(
-                            text = snapshot.deviceLabel,
-                            color = colors.textMuted,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    Spacer(Modifier.height(2.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val connColor = when {
+                            snapshot?.online == true -> colors.success
+                            isLoadingCloud -> colors.primary
+                            else -> colors.warning
+                        }
+                        val connLabel = when {
+                            snapshot == null && isLoadingCloud -> "Connecting"
+                            snapshot == null -> "No device"
+                            snapshot.online -> "Online"
+                            else -> "Offline"
+                        }
+                        HfStatusBadge(
+                            text = connLabel,
+                            color = connColor,
+                            pulse = snapshot?.online == true,
                         )
+                        if (snapshot != null) {
+                            Text(
+                                text = snapshot.deviceLabel,
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -552,6 +562,28 @@ fun HomeScreen(
                 actionLabel = "Exit",
                 onAction = { vm.setDemoPreview(false) },
             )
+        }
+
+        AnimatedVisibility(
+            visible = connectedBanner != null,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colors.success.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, colors.success.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = colors.success, modifier = Modifier.size(18.dp))
+                    Text(connectedBanner.orEmpty(), color = colors.success, style = MaterialTheme.typography.titleSmall)
+                }
+            }
         }
 
         when {

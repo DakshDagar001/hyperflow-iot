@@ -2,9 +2,43 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="48"
-    android:viewportHeight="48">
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer glowing signal halo -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,22 A32,32 0 1,1 22,54"
+        android:strokeWidth="2.4"
+        android:strokeColor="#4022D3EE"
+        android:strokeLineCap="round" />
+
+    <!-- Primary droplet silhouette -->
+    <path
+        android:fillColor="#0EA5E9"
+        android:pathData="M54,23 C54,23 76,47 76,63.5 C76,75.9 66.1,86 54,86 C41.9,86 32,75.9 32,63.5 C32,47 54,23 54,23 Z" />
+
+    <!-- Lower deep wave inside droplet -->
+    <path
+        android:fillColor="#0369A1"
+        android:pathData="M33.5,64.5 C40,60 47,68 54,64 C61,60 68,66.5 74.8,63 C75.2,74.8 66.0,85 54,85 C42.0,85 32.8,75.4 33.5,64.5 Z" />
+
+    <!-- Bright crest wave highlight -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M36,63.5 C42,59 48,66.5 54,62.8 C60,59.2 66.5,65 72.5,62"
+        android:strokeWidth="2.8"
+        android:strokeColor="#67E8F9"
+        android:strokeLineCap="round" />
+
+    <!-- Stylized white drop sheen + flow chevron -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M45,42 C41.5,48.5 39,55 39.5,60.5"
+        android:strokeWidth="2.8"
+        android:strokeColor="#E0F2FE"
+        android:strokeLineCap="round" />
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M13,13h5v9h12v-9h5v22h-5v-9h-12v9h-5z" />
+        android:pathData="M54,46 L59.5,53 L54,50.5 L48.5,53 Z" />
 </vector>

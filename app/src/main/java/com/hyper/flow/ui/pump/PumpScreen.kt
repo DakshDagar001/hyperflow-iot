@@ -176,8 +176,6 @@ fun PumpScreen(
     } else {
         hardwareStatus?.relayOutputState == "ON" || hardwareStatus?.pumpStatus == "ON"
     }
-    val relayFlowUnverified = !isDemo && hardwareStatus?.relayOutputState == "ON" && hardwareStatus?.pumpStatus == "UNKNOWN"
-    val safetyBlocked = !isDemo && hardwareStatus?.safetyState == "BLOCKED"
     val currentMode = if (isDemo) {
         demoState.mode
     } else {
@@ -192,7 +190,7 @@ fun PumpScreen(
     val accentStatusColor = when {
         hasMalfunction -> colors.danger
         pumpRunning -> colors.primary
-        safetyBlocked || !isConnected -> colors.warning
+        !isConnected -> colors.warning
         else -> colors.textMuted
     }
 
@@ -369,9 +367,7 @@ fun PumpScreen(
                         ) {
                             HfStatusBadge(
                                 text = when {
-                                    safetyBlocked -> "SAFETY LOCKED"
-                                    hasMalfunction -> "FAULT / LOCKED"
-                                    relayFlowUnverified -> "RELAY ON"
+                                    hasMalfunction -> "FAULT"
                                     pumpRunning -> "RUNNING"
                                     !isConnected -> "OFFLINE"
                                     else -> "STANDBY"
@@ -381,22 +377,16 @@ fun PumpScreen(
                             )
                         }
                         Text(
-                            text = when {
-                                relayFlowUnverified -> "Relay Output Active"
-                                pumpRunning -> "Pump is Active"
-                                else -> "Pump is Off"
-                            },
+                            text = if (pumpRunning) "Pump is Active" else "Pump is Off",
                             color = colors.textPrimary,
                             style = MaterialTheme.typography.titleLarge,
                         )
                         Text(
                             text = when {
                                 isDemo && pumpRunning -> "Active ${formatRuntime(demoState.runSeconds)} · Limit ${demoState.maxRuntimeSec / 60} min"
-                                relayFlowUnverified -> "Relay active · motor flow unverified (no current/flow sensor)"
-                                safetyBlocked -> "Safety interlock active — verify float & relay setup before pumping"
-                                !isConnected -> "Controller unreachable · local safety remains active"
+                                !isConnected -> "Controller unreachable"
                                 currentMode == PumpMode.AUTO -> "Auto mode · ON ≤ ${config.pumpOnPct}% · OFF ≥ ${config.pumpOffPct}%"
-                                else -> "Manual mode · Mobile & physical switch active"
+                                else -> "Manual mode · Mobile control ready"
                             },
                             color = colors.textMuted,
                             style = MaterialTheme.typography.bodySmall,
@@ -507,9 +497,7 @@ fun PumpScreen(
                 Spacer(Modifier.height(14.dp))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    val canStart = !busy && isConnected && !hasMalfunction && (
-                        isDemo || selectedDevice?.deviceKind == "VIRTUAL" || hardwareStatus?.safetyState == "READY"
-                    )
+                    val canStart = !busy && isConnected && !hasMalfunction
                     Button(
                         onClick = {
                             pinGuard.requirePin(
@@ -723,17 +711,26 @@ fun PumpScreen(
                                 if (isDemo) {
                                     thresholdSavedBanner = "Thresholds saved locally (Demo Mode — no external signal sent)"
                                 } else {
-                                    thresholdSavedBanner = "Water-level thresholds saved"
+                                    thresholdSavedBanner = "Thresholds saved & synced to ESP8266"
                                     selectedDeviceId?.let { id ->
+                                        val modeStr = if (updated.automaticEnabled) "AUTO" else "MANUAL"
                                         cloudVm.updateDeviceConfig(
                                             id,
-                                            if (updated.automaticEnabled) "AUTO" else "MANUAL",
+                                            modeStr,
                                             updated.pumpOnPct,
                                             updated.pumpOffPct,
                                             updated.maxRuntimeSec,
                                         ) { err ->
                                             if (err != null) thresholdErrorBanner = err
                                         }
+                                        cloudVm.syncDeviceParameters(
+                                            id,
+                                            org.json.JSONObject()
+                                                .put("pumpOnPct", updated.pumpOnPct)
+                                                .put("pumpOffPct", updated.pumpOffPct)
+                                                .put("maxRuntimeSeconds", updated.maxRuntimeSec)
+                                                .put("mode", modeStr),
+                                        )
                                     }
                                 }
                             } else {

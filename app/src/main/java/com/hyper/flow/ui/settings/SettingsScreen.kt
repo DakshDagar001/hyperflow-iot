@@ -31,6 +31,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
@@ -48,6 +50,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -377,9 +380,9 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Float / Safety Interlock", color = colors.textMuted, style = MaterialTheme.typography.bodySmall)
+                    Text("Pump & Relay", color = colors.textMuted, style = MaterialTheme.typography.bodySmall)
                     Text(
-                        text = listOfNotNull(status?.floatSwitch ?: status?.overflowFloatState, status?.safetyState)
+                        text = listOfNotNull(status?.relayOutputState ?: status?.pumpStatus, status?.pumpMode)
                             .takeIf { it.isNotEmpty() }?.joinToString(" · ") ?: "—",
                         color = colors.textPrimary,
                         style = MaterialTheme.typography.bodySmall,
@@ -417,6 +420,13 @@ fun SettingsScreen(
                     onValueChange = { deviceName = it },
                     label = { Text("Controller Name") },
                     singleLine = true,
+                    trailingIcon = {
+                        if (deviceName.isNotEmpty()) {
+                            IconButton(onClick = { deviceName = "" }) {
+                                Icon(Icons.Outlined.Clear, contentDescription = "Clear controller name")
+                            }
+                        }
+                    },
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = colors.primary,
@@ -434,9 +444,16 @@ fun SettingsScreen(
                             if (demoActive) return@OutlinedButton
                             busy = true
                             error = null
-                            cloudVm.renameDevice(selectedDevice.id, deviceName.trim()) {
-                                error = it
+                            val nextName = deviceName.trim()
+                            cloudVm.renameDevice(selectedDevice.id, nextName) { err ->
+                                error = err
                                 busy = false
+                                if (err == null) {
+                                    cloudVm.syncDeviceParameters(
+                                        selectedDevice.id,
+                                        org.json.JSONObject().put("controllerName", nextName),
+                                    )
+                                }
                             }
                         },
                         shape = RoundedCornerShape(12.dp),
@@ -456,6 +473,25 @@ fun SettingsScreen(
                         Spacer(Modifier.width(6.dp))
                         Text("Refresh")
                     }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    enabled = !demoActive && !busy,
+                    onClick = {
+                        if (demoActive) return@OutlinedButton
+                        pinGuard.requirePin(
+                            title = "Delete Controller",
+                            reason = "Enter your Safety PIN to remove ${selectedDevice.name} from your account.",
+                        ) {
+                            revokeTarget = selectedDevice.id
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("settings_delete_controller_button"),
+                ) {
+                    Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = colors.danger, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Delete Controller", color = colors.danger)
                 }
             }
 

@@ -150,11 +150,14 @@ fun MainShell(
     val demoUnread by alertsVm.unreadCount.collectAsState()
     val hardwareStatus by cloudVm.selectedStatus.collectAsState()
     val hardwareEvents by cloudVm.hardwareEvents.collectAsState()
+    val importantFaults = hardwareStatus?.faultCodes.orEmpty().filterNot {
+        it in setOf("FLOAT_SWITCHES_NOT_INSTALLED", "FLOAT_POLARITY_UNVERIFIED", "RELAY_CONFIG_UNVERIFIED", "TIME_NOT_SYNCED")
+    }
     val alertBadgeCount = if (demoState.simulated) {
         maxOf(demoState.alerts.size, demoUnread)
     } else {
-        hardwareStatus?.faultCodes?.size?.takeIf { it > 0 }
-            ?: hardwareEvents.count { it.isAlert }.coerceAtMost(99)
+        importantFaults.size.takeIf { it > 0 }
+            ?: hardwareEvents.count { it.isAlert && it.category !in setOf("SAFETY_EVENT", "SOURCE_TANK_EMPTY", "OVERFLOW_WARNING") }.coerceAtMost(99)
     }
 
     BoxWithConstraints(

@@ -161,13 +161,13 @@ fun AlertsScreen(
                             ),
                         )
                     }
-                    val interlockCodes = setOf("FLOAT_SWITCHES_NOT_INSTALLED", "FLOAT_POLARITY_UNVERIFIED", "RELAY_CONFIG_UNVERIFIED", "TIME_NOT_SYNCED")
-                    st.faultCodes.forEach { code ->
+                    val ignoredCodes = setOf("FLOAT_SWITCHES_NOT_INSTALLED", "FLOAT_POLARITY_UNVERIFIED", "RELAY_CONFIG_UNVERIFIED", "TIME_NOT_SYNCED")
+                    st.faultCodes.filterNot { it in ignoredCodes }.forEach { code ->
                         add(
                             ActiveAlertItem(
                                 title = formatFaultTitle(code),
                                 detail = formatFaultDetail(code),
-                                critical = code !in interlockCodes,
+                                critical = true,
                             ),
                         )
                     }
@@ -207,7 +207,7 @@ fun AlertsScreen(
             }
         } else {
             hardwareEvents
-                .filterNot { it.category == "SOURCE_TANK_EMPTY" }
+                .filterNot { it.category in setOf("SOURCE_TANK_EMPTY", "OVERFLOW_WARNING", "SAFETY_EVENT") }
                 .map { ev ->
                     val sev = when {
                         ev.category in setOf("CRITICAL_LOW_WATER", "SENSOR_FAILURE", "PUMP_RUNTIME_EXCEEDED", "SAFETY_EVENT") -> "CRITICAL"

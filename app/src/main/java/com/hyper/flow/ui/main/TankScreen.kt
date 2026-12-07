@@ -597,7 +597,18 @@ fun TankScreen(
                     showValidation = true
                     if (relevantErrors.isEmpty()) {
                         settingsVm.save(draftConfig) { ok ->
-                            if (ok) justSaved = true
+                            if (ok) {
+                                justSaved = true
+                                if (!usingDemo && selectedDevice != null) {
+                                    val params = org.json.JSONObject()
+                                        .put("emptyDistanceCm", draftConfig.calibrationEmptyCm.toDouble())
+                                        .put("fullDistanceCm", draftConfig.calibrationFullCm.toDouble())
+                                        .put("tankHeightCm", draftConfig.heightCm.toDouble())
+                                        .put("capacityLitres", (draftConfig.capacityLitres ?: 0f).toDouble())
+                                        .put("tankName", draftConfig.name)
+                                    cloudVm.syncDeviceParameters(selectedDevice.id, params)
+                                }
+                            }
                         }
                     }
                 },

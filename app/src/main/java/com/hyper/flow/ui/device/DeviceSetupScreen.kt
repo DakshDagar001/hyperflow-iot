@@ -22,6 +22,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Usb
@@ -36,6 +38,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -69,10 +72,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import android.widget.Toast
 import com.hyper.flow.BuildConfig
+import com.hyper.flow.cloud.CloudDevice
 import com.hyper.flow.cloud.CloudState
 import com.hyper.flow.cloud.CloudViewModel
 import com.hyper.flow.device.ProvisioningStep
 import com.hyper.flow.device.HyperFlowDebugLog
+import com.hyper.flow.ui.splash.HyperFlowLogo
 import com.hyper.flow.device.SetupMode
 import com.hyper.flow.device.UsbActionMode
 import com.hyper.flow.device.WifiConnectionState
@@ -108,6 +113,7 @@ fun DeviceSetupScreen(
     val ui by provisioningVm.uiState.collectAsStateWithLifecycle()
     val debugLines by HyperFlowDebugLog.lines.collectAsStateWithLifecycle()
     var showDebugOverlay by rememberSaveable { mutableStateOf(false) }
+    var deleteDeviceTarget by remember { mutableStateOf<CloudDevice?>(null) }
 
     LaunchedEffect(initialMode, initialUsbAction) {
         provisioningVm.initializeForLaunch(initialMode, initialUsbAction)
@@ -222,7 +228,11 @@ fun DeviceSetupScreen(
                     .padding(horizontal = HyperFlowSpacing.lg, vertical = HyperFlowSpacing.lg),
                 verticalArrangement = Arrangement.spacedBy(HyperFlowSpacing.md),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    HyperFlowLogo(size = 36.dp)
                     Text(
                         text = if (ui.mode == SetupMode.USB && ui.usbActionMode == UsbActionMode.UPDATE_WIFI) {
                             "Update Controller Wi-Fi"
@@ -355,6 +365,9 @@ fun DeviceSetupScreen(
                                         )
                                     }
                                     RadioButton(selected = selectedId == device.id, onClick = { cloudVm.selectDevice(device.id) })
+                                    IconButton(onClick = { deleteDeviceTarget = device }) {
+                                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete controller", tint = colors.danger)
+                                    }
                                 }
                             }
                         }
@@ -419,6 +432,13 @@ fun DeviceSetupScreen(
                                 enabled = !ui.isProvisioning,
                                 label = { Text("Controller Name") },
                                 singleLine = true,
+                                trailingIcon = {
+                                    if (ui.controllerName.isNotEmpty() && !ui.isProvisioning) {
+                                        IconButton(onClick = { provisioningVm.updateControllerName("") }) {
+                                            Icon(Icons.Outlined.Clear, contentDescription = "Clear controller name")
+                                        }
+                                    }
+                                },
                                 shape = RoundedCornerShape(14.dp),
                                 colors = fieldColors,
                                 modifier = Modifier.fillMaxWidth().testTag("controller_name_input"),
@@ -721,6 +741,13 @@ fun DeviceSetupScreen(
                                     enabled = !ui.isProvisioning,
                                     label = { Text("Controller Name") },
                                     singleLine = true,
+                                    trailingIcon = {
+                                        if (ui.controllerName.isNotEmpty() && !ui.isProvisioning) {
+                                            IconButton(onClick = { provisioningVm.updateControllerName("") }) {
+                                                Icon(Icons.Outlined.Clear, contentDescription = "Clear controller name")
+                                            }
+                                        }
+                                    },
                                     shape = RoundedCornerShape(14.dp),
                                     colors = fieldColors,
                                     modifier = Modifier.fillMaxWidth().testTag("controller_name_input"),
@@ -934,6 +961,24 @@ fun DeviceSetupScreen(
                 lines = debugLines,
                 onDismiss = { showDebugOverlay = false },
                 onClear = HyperFlowDebugLog::clear,
+            )
+        }
+
+        deleteDeviceTarget?.let { target ->
+            AlertDialog(
+                onDismissRequest = { deleteDeviceTarget = null },
+                title = { Text("Delete controller?") },
+                text = { Text("Remove ${target.name} from your account and disable its credentials.") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            cloudVm.revokeDevice(target.id) { deleteDeviceTarget = null }
+                        },
+                    ) { Text("Delete", color = colors.danger) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteDeviceTarget = null }) { Text("Cancel") }
+                },
             )
         }
     }

@@ -141,6 +141,11 @@ class CloudRepository(context: Context) {
         return response.getJSONObject("command").let { CloudCommand(it.getString("id"), it.getString("status"), it.optString("result").ifBlank { null }) }
     }
 
+    suspend fun sendConfigCommand(deviceId: String, parameters: JSONObject): CloudCommand {
+        val response = JSONObject(backendApi.sendUpdateConfigCommand(deviceId, parameters, UUID.randomUUID().toString()))
+        return response.getJSONObject("command").let { CloudCommand(it.getString("id"), it.getString("status"), it.optString("result").ifBlank { null }) }
+    }
+
     suspend fun registerDevice(name: String, idempotencyKey: String): DeviceProvisioning {
         val response = JSONObject(backendApi.registerDevice(name, idempotencyKey))
         val device = response.getJSONObject("device")

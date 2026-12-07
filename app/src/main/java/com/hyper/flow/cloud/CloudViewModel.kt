@@ -47,6 +47,11 @@ class CloudViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { repository.updateDeviceConfiguration(deviceId, mode, on, off, runtime) }
             .onSuccess { onResult(null) }.onFailure { onResult(it.message ?: "Device configuration could not be saved") }
     }
+    fun syncDeviceParameters(deviceId: String, parameters: org.json.JSONObject, onResult: (String?) -> Unit = {}) = viewModelScope.launch {
+        runCatching { repository.sendConfigCommand(deviceId, parameters) }
+            .onSuccess { _commandId.value = it.id; _commandError.value = null; onResult(null) }
+            .onFailure { onResult(it.message ?: "Could not sync settings to ESP8266") }
+    }
     fun renameDevice(deviceId: String, name: String, onResult: (String?) -> Unit) = viewModelScope.launch {
         runCatching { repository.renameCloudDevice(deviceId, name) }
             .onSuccess { onResult(null) }.onFailure { onResult(it.message ?: "Device name could not be saved") }
